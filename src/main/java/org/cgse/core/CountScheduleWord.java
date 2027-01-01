@@ -60,7 +60,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
             boolean expanding = false;
             for (int i = fired == null ? 0 : fired.nextSetBit(0);
                  i >= 0 && i < counts.length; i = fired == null ? i + 1 : fired.nextSetBit(i + 1)) {
-                budget.check();
+                budget.charge(1);
                 if (counts[i].signum() == 0 && used[i].signum() > 0) { expanding = true; break; }
             }
             if (!expanding) reset();
@@ -70,7 +70,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         // Keep only the current pass if an older part has become unrepeatable.
         if (active != null) active.or(fired);
         for (int i = nextActive(0); i < counts.length; i = nextActive(i + 1)) {
-            budget.check();
+            budget.charge(1);
             if (counts[i].add(used[i]).compareTo(remaining[i]) > 0) {
                 reset();
                 if (active != null) active.or(fired);
@@ -79,7 +79,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         }
         BigInteger copies = null;
         for (int i = nextActive(0); i < counts.length; i = nextActive(i + 1)) {
-            budget.check();
+            budget.charge(1);
             counts[i] = counts[i].add(used[i]);
             if (counts[i].signum() > 0) {
                 BigInteger bound = remaining[i].divide(counts[i]);
@@ -90,7 +90,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         Map<K, BigInteger> need = new LinkedHashMap<>(), delta = new LinkedHashMap<>(), peak = new LinkedHashMap<>();
         Set<K> keys = summary.keys(); keys.addAll(next.keys());
         for (K key : keys) {
-            budget.check();
+            budget.charge(1);
             need.put(key, summary.required(key).max(next.required(key).subtract(summary.delta(key))));
             delta.put(key, summary.delta(key).add(next.delta(key)));
             peak.put(key, summary.peak(key).max(summary.delta(key).add(next.peak(key))));
@@ -98,7 +98,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         summary = SequenceSummary.owned(need, delta, peak);
         if (++passes < 2) return null;
         for (K key : keys) {
-            budget.check();
+            budget.charge(1);
             if (external.contains(key)) continue;
             BigInteger available = held.getOrDefault(key, BigInteger.ZERO);
             if (available.compareTo(summary.required(key)) < 0) return null;

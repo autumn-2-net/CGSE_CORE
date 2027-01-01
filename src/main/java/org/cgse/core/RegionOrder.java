@@ -42,13 +42,13 @@ final class RegionOrder<K> {
 
     boolean step() {
         if (declined) return true;
-        budget.check();
+        budget.charge(1);
         if (unmet != null) return activate();
         if (index < recipes.size()) {
             var recipe = recipes.get(index);
             batchSensitive |= recipe.batchSensitiveInputs();
             for (K key : recipe.inputs().keySet()) if (internal.contains(key) && !external.contains(key)) {
-                budget.check();
+                budget.charge(1);
                 if (!reserve(128)) {
                     declined = true;
                     return true;
@@ -77,11 +77,11 @@ final class RegionOrder<K> {
         done[id] = true;
         ordered.add(recipe);
         for (var input : recipe.inputs().entrySet()) if (internal.contains(input.getKey()) && !external.contains(input.getKey())) {
-            budget.check();
+            budget.charge(1);
             available.merge(input.getKey(), BigInteger.valueOf(input.getValue()).negate(), BigInteger::add);
         }
         for (var output : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = output.getKey();
             if (external.contains(key)) continue;
             available.merge(key, BigInteger.valueOf(output.getValue()), BigInteger::add);
@@ -89,7 +89,7 @@ final class RegionOrder<K> {
             // Returning it must not rescan that whole list after every recipe.
             if (sleeping.getOrDefault(key, 0) == 0) continue;
             for (int consumer : consumers.getOrDefault(key, List.of())) {
-                budget.check();
+                budget.charge(1);
                 if (!done[consumer]) enqueue(consumer);
             }
         }
@@ -98,7 +98,7 @@ final class RegionOrder<K> {
 
     private boolean enabled(GraphRecipe<K> recipe) {
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (internal.contains(input.getKey()) && !external.contains(input.getKey()) &&
                     available.getOrDefault(input.getKey(), PlanningInventory.exactAmount(stock, input.getKey()))
                             .compareTo(BigInteger.valueOf(input.getValue())) < 0)
@@ -119,7 +119,7 @@ final class RegionOrder<K> {
 
     private void watch(int id, int change) {
         for (K key : recipes.get(id).inputs().keySet()) if (internal.contains(key) && !external.contains(key)) {
-            budget.check();
+            budget.charge(1);
             sleeping.merge(key, change, Integer::sum);
         }
     }

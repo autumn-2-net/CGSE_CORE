@@ -73,7 +73,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        budget.check();
+        budget.charge(1);
         if (counts != null) recover(frames.get(frame));
         else if (search != null) {
             if (!search.step()) return false;
@@ -164,7 +164,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
         rows.add(new ExactLinearProgram.Constraint(terms, rhs));
         var inverse = new LinkedHashMap<Integer, BigInteger>();
         for (var e : terms.entrySet()) {
-            budget.check();
+            budget.charge(1);
             inverse.put(e.getKey(), e.getValue().negate());
         }
         rows.add(new ExactLinearProgram.Constraint(inverse, rhs.negate()));
@@ -180,7 +180,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
         if (runs.equals(ONE) || b.returns.isEmpty() && b.output.signum() == 0)
             rows.add(new ExactLinearProgram.Constraint(b.debit, start));
         for (var credit : b.returns.entrySet()) {
-            budget.check();
+            budget.charge(1);
             maximum = maximum.add(upper.get(credit.getKey()).multiply(credit.getValue()));
             b.debit.merge(credit.getKey(), credit.getValue().negate(), BigInteger::add);
         }
@@ -217,7 +217,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
         } else if (slot < f.slots.size()) {
             var allocation = new LinkedHashMap<Integer, BigInteger>();
             for (int id : f.slots.get(slot).keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (counts[id].signum() > 0) allocation.put(f.options.get(id), counts[id]);
             }
             f.slots.set(slot++, allocation);
@@ -233,11 +233,11 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
             var binding = domain.resolve(ordinal);
             var paid = new LinkedHashMap<K, BigInteger>();
             for (var s : binding.slots()) {
-                budget.check();
+                budget.charge(1);
                 paid.merge(s.key(), BigInteger.valueOf(s.amount()), BigInteger::add);
             }
             for (var e : paid.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = e.getKey();
                 var before = stock.getOrDefault(key, initial.apply(key));
                 if (before == null) continue;
@@ -248,7 +248,7 @@ final class CapturedTraceRematch<K> implements AutoCloseable {
                 stock.put(key, before.subtract(e.getValue().multiply(runs)));
             }
             for (var e : binding.outputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = e.getKey();
                 var before = stock.getOrDefault(key, initial.apply(key));
                 if (before != null) stock.put(key, before.add(BigInteger.valueOf(e.getValue()).multiply(runs)));

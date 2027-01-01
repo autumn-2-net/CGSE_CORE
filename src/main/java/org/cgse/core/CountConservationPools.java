@@ -14,12 +14,12 @@ final class CountConservationPools {
     static <K> ExactLinearProgram.Constraint row(GraphRecipe<K> recipe, Map<K, Integer> ids, PlanningBudget budget) {
         var terms = new TreeMap<Integer, BigInteger>();
         for (var e : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             Integer id = ids.get(e.getKey());
             if (id != null) terms.put(id, BigInteger.valueOf(e.getValue()).negate());
         }
         for (var e : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             Integer id = ids.get(e.getKey());
             if (id != null) terms.merge(id, BigInteger.valueOf(e.getValue()), BigInteger::add);
         }
@@ -33,7 +33,7 @@ final class CountConservationPools {
         var terms = new TreeMap<Integer, BigInteger>();
         boolean deficit = false;
         for (int i = 0; i < keys.size(); i++) {
-            budget.check();
+            budget.charge(1);
             K key = keys.get(i);
             var value = PlanningInventory.exactAmount(stock, key)
                     .subtract(BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L)));
@@ -46,7 +46,7 @@ final class CountConservationPools {
     static <K> boolean excludes(GraphRecipe<K> recipe, List<K> pool, Map<K, Long> stock, PlanningBudget budget) {
         BigInteger deficit = BigInteger.ZERO;
         for (K key : pool) {
-            budget.check();
+            budget.charge(1);
             deficit = deficit.add(BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L)))
                     .subtract(PlanningInventory.exactAmount(stock, key));
         }
@@ -60,7 +60,7 @@ final class CountConservationPools {
     private static <K> BigInteger total(Map<K, Long> terms, Set<K> pool, PlanningBudget budget) {
         BigInteger value = BigInteger.ZERO;
         for (var term : terms.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (pool.contains(term.getKey())) value = value.add(BigInteger.valueOf(term.getValue()));
         }
         return value;

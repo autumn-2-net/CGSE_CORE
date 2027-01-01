@@ -26,8 +26,8 @@ public final class PlanningDispatchAccountingTest {
                     var work = new PlanningScheduler.Work<Long>() {
                         int steps;
                         @Override public boolean advance(PlanningScheduler.Slice turn) {
-                            while (selfCharged ? turn.nextUncharged() : turn.next()) {
-                                if (selfCharged) budget.check();
+                            while (turn.nextUncharged()) {
+                                if (selfCharged) budget.charge(1);
                                 if (++steps == 100) return true;
                             }
                             return false;
@@ -35,14 +35,14 @@ public final class PlanningDispatchAccountingTest {
                         @Override public Long result() { return budget.searchWork(); }
                         @Override public void close() { closed.countDown(); }
                     };
-                    check(scheduler.submit(work, budget).get(30, TimeUnit.SECONDS) == 100, "Step charge omitted or duplicated");
+                    check(scheduler.submit(work, budget).get(30, TimeUnit.SECONDS) == (selfCharged ? 100 : 0), "Step charge omitted or duplicated");
                     // Completion may become visible just before the coordinator
                     // finally releases its work. Shutdown still closes the job.
                 }
                 check(closed.await(30, TimeUnit.SECONDS) && budget.reservedBytes() == 0, "Dispatch owner not released");
             }
         }
-        System.out.println("Planning dispatch: 18 synchronous/scheduled search+compilation equalities, two large graphs and four legacy/self-charged fairness checks passed");
+        System.out.println("Planning dispatch: 18 synchronous/scheduled search+compilation equalities, two large graphs and four management/explicitly charged fairness checks passed");
     }
 
     private record WorkCounts(long search, long compilation) {}

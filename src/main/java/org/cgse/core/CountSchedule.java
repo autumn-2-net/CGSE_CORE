@@ -329,7 +329,7 @@ final class CountSchedule<K> implements AutoCloseable {
         if (order.length != counts.length) throw new IllegalArgumentException("Incomplete recipe order");
         var seen = new BitSet(order.length);
         for (int index : order) {
-            budget.check();
+            budget.charge(1);
             if (index < 0 || index >= order.length || seen.get(index)) throw new IllegalArgumentException("Invalid recipe order");
             seen.set(index);
         }
@@ -412,8 +412,8 @@ final class CountSchedule<K> implements AutoCloseable {
                         final int[] ranks = topology == null ? components : topology.result();
                         work.componentOrder = ranks;
                         Integer[] indices = new Integer[counts.length];
-                        for (int i = 0; i < indices.length; i++) { budget.check(); indices[i] = i; }
-                        Arrays.sort(indices, (a, b) -> { budget.check(); return Integer.compare(ranks[a], ranks[b]); });
+                        for (int i = 0; i < indices.length; i++) { budget.charge(1); indices[i] = i; }
+                        Arrays.sort(indices, (a, b) -> { budget.charge(1); return Integer.compare(ranks[a], ranks[b]); });
                         work.repairOrder = Arrays.stream(indices).mapToInt(Integer::intValue).toArray();
                     } else if (balanced && model.graphMode == GraphMode.FULL)
                         work.readyOrder.preferCompleteBatches();
@@ -568,7 +568,7 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private boolean stepOrder() {
-        budget.check();
+        budget.checkpoint();
         if (retryOrder) {
             retryOrder = false;
             return nextAttempt();
@@ -577,7 +577,6 @@ final class CountSchedule<K> implements AutoCloseable {
             do {
                 if (reverseRepair.step()) return true;
                 if (reverseRepair == null) return false;
-                budget.check();
             } while (budget.continueTurn());
             return false;
         }
@@ -629,6 +628,7 @@ final class CountSchedule<K> implements AutoCloseable {
         }
         if (!startupChecked && readyOrder == null) {
             startupChecked = true;
+            budget.charge(1);
             if (blockedEndpoint(false)) return finish(Result.DEAD);
             if (model.graphMode == GraphMode.FULL && !batchSensitive && original.length >= 3) {
                 // Any partially funded grant can force unit-by-unit
@@ -648,6 +648,7 @@ final class CountSchedule<K> implements AutoCloseable {
             summarizing = null;
             BigInteger extra = null;
             for (int i = nextUsed(0); i < used.length; i = nextUsed(i + 1)) {
+                budget.charge(1);
                 BigInteger bound = remaining[i].divide(used[i]);
                 extra = extra == null ? bound : extra.min(bound);
             }
@@ -677,7 +678,7 @@ final class CountSchedule<K> implements AutoCloseable {
                         budget.operations(PlanningBudget.Operation.SCAN, 0, jump.passes());
                         apply(jump.summary(), jump.copies());
                         for (int i = word.nextActive(0); i < remaining.length; i = word.nextActive(i + 1)) {
-                            budget.check();
+                            budget.charge(1);
                             consumeRepeat(i, jump.counts()[i].multiply(jump.copies()));
                         }
                         program.add(PlanStep.repeat(jump.body(program), jump.copies()));
@@ -697,6 +698,7 @@ final class CountSchedule<K> implements AutoCloseable {
             return finishPass();
         }
         if (cursor < model.recipes.size()) {
+            budget.charge(1);
             int count = model.recipes.size(), orders = Math.min(4, count);
             int variant = attempt % (2 * orders), mode = attempt / (2 * orders);
             if (!balancedFirst && mode < 3) mode = (mode + 2) % 3;
@@ -715,11 +717,11 @@ final class CountSchedule<K> implements AutoCloseable {
                 int unavailable = -1;
                 int component = Integer.MAX_VALUE;
                 if (componentOrder != null) for (int index : repairOrder) {
-                    budget.check();
+                    budget.charge(1);
                     if (remaining[index].signum() > 0) { component = componentOrder[index]; break; }
                 }
                 for (int index : repairOrder) {
-                    budget.check();
+                    budget.charge(1);
                     if (visited.get(index)) continue;
                     if (componentOrder != null && (remaining[index].signum() == 0 || componentOrder[index] != component)) continue;
                     if (unavailable < 0) unavailable = index;
@@ -836,7 +838,7 @@ final class CountSchedule<K> implements AutoCloseable {
         if (groupedRepeat()) readyOrder.consumed(remaining[recipe]);
         if (!obligations.isEmpty()) {
             for (var e : summaries.get(recipe).delta().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (e.getValue().signum() >= 0) continue;
                 var amounts = obligations.get(e.getKey());
                 if (amounts != null) amounts.merge(shareGroup(recipe), e.getValue().multiply(actionCount), BigInteger::add);
@@ -910,7 +912,7 @@ final class CountSchedule<K> implements AutoCloseable {
         for (var requirement : summary.required().entrySet()) {
             K key = requirement.getKey();
             if (model.external.contains(key)) continue;
-            budget.check();
+            budget.charge(1);
             BigInteger available = held.getOrDefault(key, BigInteger.ZERO);
             if (available.compareTo(requirement.getValue()) < 0) return BigInteger.ZERO;
             maximum = SequenceSummary.batchLimit(maximum, available, requirement.getValue(), summary.delta(key));
@@ -984,7 +986,7 @@ final class CountSchedule<K> implements AutoCloseable {
         }
         var total = BigInteger.ZERO;
         for (int peer : peers) {
-            budget.check();
+            budget.charge(1);
             int id = shareGroup(peer);
             if (amounts == null && id != group || remaining[peer].signum() == 0) continue;
             BigInteger units = summaries.get(peer).delta(key).negate().multiply(remaining[peer]);
@@ -1009,7 +1011,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
     private void apply(SequenceSummary<K> summary, BigInteger copies, int recipe) {
         for (var delta : summary.delta().entrySet()) if (!model.external.contains(delta.getKey())) {
-            budget.check();
+            budget.charge(1);
             var key = delta.getKey();
             var unit = delta.getValue();
             held.put(key, ExactAmounts.addProduct(held.getOrDefault(key, BigInteger.ZERO), unit, copies));
@@ -1077,7 +1079,7 @@ final class CountSchedule<K> implements AutoCloseable {
         }
         int pending = 0;
         for (int i = 0; i < original.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (original[i].signum() == 0) continue;
             var recipe = model.recipes.get(i);
             for (var input : (reverse ? recipe.outputs() : recipe.inputs()).entrySet()) {
@@ -1327,13 +1329,13 @@ final class CountSchedule<K> implements AutoCloseable {
                     return false;
                 }
                 for (var value : held.values()) {
-                    budget.check();
+                    budget.charge(1);
                     if (value.signum() < 0) return decline();
                 }
                 // Settle smaller lots first, leaving the larger producers
                 // available to absorb variation in later reverse passes.
                 Arrays.sort(order, 0, active, (i, j) -> {
-                    budget.check();
+                    budget.charge(1);
                     return original[i].compareTo(original[j]);
                 });
                 initialized = true;
@@ -1372,7 +1374,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
         private boolean repeated(int length) {
             for (int i = last; i < program.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 if (!program.get(i).equals(program.get(i - length))) return false;
             }
             return true;
@@ -1381,7 +1383,7 @@ final class CountSchedule<K> implements AutoCloseable {
         private BigInteger available(int i) {
             var runs = remaining[i];
             for (var port : model.recipes.get(i).outputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = port.getKey();
                 if (model.external.contains(key)) continue;
                 var stock = held.getOrDefault(key, BigInteger.ZERO);
@@ -1400,7 +1402,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
         private void move(int i, BigInteger count) {
             for (var item : summaries.get(i).delta().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = item.getKey();
                 var gain = item.getValue();
                 if (model.external.contains(key) || gain.signum() == 0) continue;
@@ -1449,7 +1451,7 @@ final class CountSchedule<K> implements AutoCloseable {
         // only orders proposals. Each actual label still buys its memory.
         long room = budget.availableBytes() / CountSchedulePor.labelBytes(original.length), states = 1, visits = 0;
         for (int i = 0; i < original.length; i++) if (original[i].signum() > 0) {
-            budget.check();
+            budget.charge(1);
             var count = original[i];
             if (count.bitLength() > 63 || count.longValue() >= room / states) return false;
             states *= count.longValue() + 1;
@@ -1474,7 +1476,7 @@ final class CountSchedule<K> implements AutoCloseable {
         BitSet region = new BitSet();
         long bytes = 1024L + 32L * view.recipes.size();
         for (int i = 0; i < view.recipes.size(); i++) {
-            budget.check();
+            budget.charge(1);
             if (!repairCounts && original[i].signum() == 0) continue;
             var recipe = view.recipes.get(i);
             // Inputs require a seen-key set and queue. Only outputs
@@ -1488,7 +1490,7 @@ final class CountSchedule<K> implements AutoCloseable {
             Set<K> missing = new LinkedHashSet<>();
             for (int i = 0; i < remaining.length; i++) if (remaining[i].signum() > 0) {
                 for (var input : summaries.get(i).required().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (!view.external.contains(input.getKey()) &&
                             held.getOrDefault(input.getKey(), BigInteger.ZERO).compareTo(input.getValue()) < 0) {
                         missing.add(input.getKey());
@@ -1503,7 +1505,7 @@ final class CountSchedule<K> implements AutoCloseable {
                 if (!repairCounts && original[i].signum() == 0) continue;
                 var recipe = view.recipes.get(i);
                 for (var output : recipe.outputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = output.getKey();
                     if (!view.external.contains(key) && output.getValue() > recipe.inputs().getOrDefault(key, 0L))
                         suppliers.computeIfAbsent(key, unused -> new ArrayList<>(1)).add(i);
@@ -1512,12 +1514,12 @@ final class CountSchedule<K> implements AutoCloseable {
             BitSet traced = new BitSet();
             var pendingKeys = new ArrayDeque<>(missing);
             while (!pendingKeys.isEmpty()) for (int i : suppliers.getOrDefault(pendingKeys.removeFirst(), List.of())) {
-                budget.check();
+                budget.charge(1);
                 if (traced.get(i)) continue;
                 traced.set(i);
                 region.set(i);
                 for (K key : view.recipes.get(i).inputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (!view.external.contains(key) && missing.add(key)) pendingKeys.addLast(key);
                 }
             }
@@ -1562,7 +1564,7 @@ final class CountSchedule<K> implements AutoCloseable {
         if (result != Result.DEAD) return 0;
         long bytes = 256L + 768L * fullCounts.length;
         for (var count : fullCounts) {
-            budget.check();
+            budget.charge(1);
             bytes += (count.bitLength() + 7L) / 8;
         }
         if (!budget.tryReserve(bytes)) return 0;
@@ -1570,7 +1572,7 @@ final class CountSchedule<K> implements AutoCloseable {
         try {
             var fixed = new ArrayList<ExactLinearProgram.Constraint>();
             for (int i = 0; i < fullCounts.length; i++) {
-                budget.check();
+                budget.charge(1);
                 fixed.add(CountConflict.bound(i, fullCounts[i], false));
                 if (fullCounts[i].signum() > 0) fixed.add(CountConflict.bound(i, fullCounts[i], true));
             }

@@ -45,7 +45,7 @@ final class SeedLoops<K> {
     }
 
     boolean inspect(SequenceSummary<K> fold, Map<K, Long> retained, Set<K> external, PlanningBudget budget) {
-        if (root == null) budget.check();
+        if (root == null) budget.charge(1);
         if (keys == null) keys = fold.required().keySet().iterator();
         if (root != null) {
             K key = root;
@@ -78,7 +78,7 @@ final class SeedLoops<K> {
      * Keep both cursors so a handoff never restarts an adjacency list. */
     boolean advance(PlanningBudget budget) {
         if (inputs != null && inputs.hasNext()) {
-            budget.check();
+            budget.charge(1);
             K input = inputs.next();
             if (input.equals(root)) {
                 inputs = null;
@@ -92,7 +92,7 @@ final class SeedLoops<K> {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             inputs = choices.next().inputs().keySet().iterator();
         } else {
-            budget.check();
+            budget.charge(1);
             inputs = null;
             choices = todo.isEmpty() ? null : producers.getOrDefault(todo.removeFirst(), List.of()).iterator();
             if (choices == null) root = null;
@@ -136,7 +136,7 @@ final class SeedLoops<K> {
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
                     loops.include(outputs.next(), row);
                 } else if (rows != null && rows.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     row = plan.recipes().get(rows.next());
                     long bytes = indexBytes(row);
                     budget.reserve(bytes);

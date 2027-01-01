@@ -38,7 +38,7 @@ public final class CountQueueRetirementTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Retained workspace");
         var before = b.algorithmMetrics().instances();
         if (before.isEmpty()) throw new AssertionError("No active service observed");
-        b.check(); // Simulate other work without sealing this budget.
+        b.charge(1); // Simulate other work without sealing this budget.
         var after = b.algorithmMetrics().instances();
         for (int i = 0; i < before.size(); i++) if (!before.get(i).equals(after.get(i)))
             throw new AssertionError("Wait still accruing after owner close " + after.get(i));
@@ -62,7 +62,7 @@ public final class CountQueueRetirementTest {
                     while (peers.active()) {
                         var ticket = peers.select(false);
                         try (var turn = ticket.begin()) {
-                            b.check();
+                            b.charge(1);
                             if (ticket.key() == CountAlgorithm.BOOLEAN) peers.step(CountAlgorithm.BOOLEAN, turn);
                         }
                     }

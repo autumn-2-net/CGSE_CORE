@@ -140,7 +140,7 @@ final class AllocationSearch<K> {
         // wrapper contributes dispatch service only, even for short turns.
         if (stage == Stage.PREFIX || checking != null) budget.relay();
         else if (lots.scanning() || resources != null) budget.checkpoint();
-        else budget.check();
+        else budget.charge(1);
         budget.phase(PlanningBudget.Phase.SOLVE);
         if (stage == Stage.DISCOVER) {
             discover();
@@ -294,7 +294,7 @@ final class AllocationSearch<K> {
         int mark = undo.size(), size = path.size();
         var summary = summaries.get(recipeIndex);
         for (var entry : summary.delta().entrySet()) {
-            budget.check();
+            budget.charge(1);
             BigInteger next = held.getOrDefault(entry.getKey(), BigInteger.ZERO)
                     .add(entry.getValue().multiply(BigInteger.valueOf(runs)));
             set(entry.getKey(), next, true);
@@ -339,7 +339,7 @@ final class AllocationSearch<K> {
             }
             BigInteger count = CheckedAmounts.ceilDiv(goals.get(discoveringKey), BigInteger.valueOf(recipe.outputs().get(discoveringKey)));
             for (var input : recipe.inputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 goals.merge(input.getKey(), BigInteger.valueOf(input.getValue()).multiply(count), BigInteger::max);
                 if (!discovered.contains(input.getKey())) pending.add(input.getKey());
             }
@@ -384,7 +384,7 @@ final class AllocationSearch<K> {
                 changed = false;
             }
             while (ports.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = ports.next();
                 K key = term.getKey();
                 var current = held.getOrDefault(key, BigInteger.ZERO);
@@ -433,7 +433,7 @@ final class AllocationSearch<K> {
 
     private void rollback(int mark) {
         while (undo.size() > mark) {
-            budget.check();
+            budget.charge(1);
             Change<K> change = undo.remove(undo.size() - 1);
             set(change.key(), change.previous(), false);
             release(96);
@@ -723,7 +723,7 @@ final class AllocationSearch<K> {
     private Map<String, BigInteger> cumulativeCounts() {
         Map<String, BigInteger> counts = new LinkedHashMap<>();
         for (PlanStep step : path) {
-            budget.check();
+            budget.charge(1);
             var batch = (PlanStep.Batch) step;
             addCounts(counts, batch, BigInteger.valueOf(batch.runs()));
         }
@@ -732,7 +732,7 @@ final class AllocationSearch<K> {
 
     private void addCounts(Map<String, BigInteger> counts, PlanStep.Batch batch, BigInteger times) {
         for (var entry : actionCounts.get(batch.recipe()).entrySet()) {
-            budget.check();
+            budget.charge(1);
             counts.merge(entry.getKey(), entry.getValue().multiply(times), BigInteger::add);
         }
     }
@@ -978,7 +978,7 @@ final class AllocationSearch<K> {
                         }
                     }
                 } else {
-                    budget.check();
+                    budget.charge(1);
                     if (scheduleFold != null && scheduleFold.bindings().size() != used.size()) releaseFold();
                     if (scheduleFold != null) summary = scheduleFold.summary();
                     else if (sharedSummaries != null) {
@@ -1006,7 +1006,7 @@ final class AllocationSearch<K> {
                         sharedSummaries.put(witness, priced);
                     }
                 }
-                budget.check();
+                budget.charge(1);
                 // A productive startup may consume an initial target seed.
                 // Requiring the entire order as NET gain would discard valid
                 // integer schedules after the count model already found them.
@@ -1034,7 +1034,7 @@ final class AllocationSearch<K> {
                         seeds.merge(key, CheckedAmounts.amount(summary.required(key)), Math::max);
                     }
                 } else if (keys.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = keys.next();
                     if (!checkStartup) checkStartup = startupRoot(key);
                     if (summary.required(key).signum() > 0 && summary.delta(key).signum() >= 0) loops.begin(key);
@@ -1056,7 +1056,7 @@ final class AllocationSearch<K> {
                                 !catalog.producerIndexAvailable() || catalog.hasProducer(deficit)) intermediateDeficit = true;
                     }
                 } else {
-                    budget.check();
+                    budget.charge(1);
                     initialBeyondLong = funding.wide();
                     funding = null;
                     proposed = new GraphPlan<>(target, amount, preserve, witness, used, initial, seeds, missing,

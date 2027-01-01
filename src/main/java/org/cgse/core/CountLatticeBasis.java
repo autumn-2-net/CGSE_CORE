@@ -381,7 +381,7 @@ final class CountLatticeBasis implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
     }
 
     @Override public void close() {

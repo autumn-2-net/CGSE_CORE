@@ -41,7 +41,7 @@ public final class ServiceExtractionTest {
         var lateWorker = new CompletableFuture<String>();
         request.attach(lateWorker);
         check(lateWorker.isCancelled(), "cancel before attach must cancel the late worker");
-        expect(CancellationException.class, budget::check);
+        expect(CancellationException.class, budget::checkpoint);
         check(!request.noticeDue(0), "cancelled requests do not publish progress notices");
 
         var pending = new PlanningRequest<String, String>(budget());
@@ -52,7 +52,7 @@ public final class ServiceExtractionTest {
         var complete = new PlanningRequest<String, String>(budget());
         complete.complete("ready");
         check(!complete.cancel(false), "completed request cannot be cancelled");
-        complete.budget().check();
+        complete.budget().charge(1);
     }
 
     private static void inventory() {
@@ -171,7 +171,7 @@ public final class ServiceExtractionTest {
         var fallback = work(compiler, 4, Map.of("ore", 4L), Set.of(), null, false, true, false, quickBudget);
         GraphPlan<String> recovered = fallback.work().limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT));
         check(recovered.status().executable() && fallback.work().fallbackMode(), "bounded ordinary fallback must survive main search limit");
-        expect(CancellationException.class, quickBudget::check);
+        expect(CancellationException.class, quickBudget::checkpoint);
         check(less.work().limited(new PlanningBudget.Exhausted(PlanningStatus.Stop.SEARCH_LIMIT)).status().plan() == PlanningStatus.Plan.PARTIAL,
                 "limited search must retain feasible result with reduced proof status");
         var bounded = work(compiler, 10, Map.of("ore", 4L), Set.of(), null, false, false, true, budget());

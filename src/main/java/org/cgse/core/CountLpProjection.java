@@ -113,7 +113,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
         /** A completed null result declines an invalid or fixed box. */
         boolean step(boolean sliced) {
             while (variable < low.length) {
-                budget.check();
+                budget.charge(1);
                 int i = variable++;
                 if (!bounded(low[i], high[i]) || !integers && !IntegerBounds.binary(low[i], high[i])) return true;
                 if (low[i].equals(high[i])) map[i] = -1;
@@ -134,7 +134,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
             while (r < rows.size()) {
                 if (row == null) {
                     row = rows.get(r);
-                    if (row.terms().isEmpty()) budget.check();
+                    if (row.terms().isEmpty()) budget.charge(1);
                     bound = row.upper();
                     terms = count == low.length ? null : new ExactLinearProgram.RowBuilder();
                     if (structure == null) {
@@ -149,7 +149,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                 }
                 if (structure == null) {
                     while (coefficients.hasNext()) {
-                        budget.check();
+                        budget.charge(1);
                         var term = coefficients.next();
                         if (!shift(term.getKey(), term.getValue())) return true;
                         if (sliced && budget.workerYieldRequested()) return false;
@@ -159,7 +159,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                 } else {
                     // The structure owns validated Boolean columns and exact positive sums.
                     while (position < structure.offsets[r + 1]) {
-                        budget.check();
+                        budget.charge(1);
                         int id = structure.columns[position];
                         var coefficient = structure.coefficients[position++];
                         if (low[id].signum() != 0) bound = subtract(bound, coefficient, budget);
@@ -183,7 +183,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
                 if (sliced && budget.workerYieldRequested()) return false;
             }
             while (endpoint < count) {
-                budget.check();
+                budget.charge(1);
                 int i = endpoint++;
                 reduced.add(new Constraint(Map.of(i, BigInteger.ONE), width[i]));
                 cost[i] = BigInteger.ZERO;
@@ -192,7 +192,7 @@ record CountLpProjection(int[] map, List<Constraint> reduced, List<Integer> sour
             if (objective >= 0) {
                 if (coefficients == null) coefficients = rows.get(objective).terms().entrySet().iterator();
                 while (coefficients.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var term = coefficients.next();
                     int id = map[term.getKey()];
                     if (id >= 0) cost[id] = term.getValue().negate();

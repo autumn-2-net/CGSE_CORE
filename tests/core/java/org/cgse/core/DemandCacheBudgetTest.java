@@ -48,7 +48,7 @@ public final class DemandCacheBudgetTest {
         }
         var spent = budget();
         try (var visit = new WorkerVisit(1, Long.MAX_VALUE).begin(spent)) {
-            spent.check();
+            spent.charge(1);
             check(compiler.demandProgram(graph, spent) == null, "Started on a spent visit");
         }
         var after = resident(compiler);
@@ -165,7 +165,7 @@ public final class DemandCacheBudgetTest {
     private static void boundaries() {
         for (boolean cacheFull : new boolean[]{false, true}) {
             var compiler = compiler(); var graph = compiler.compile("k64", Map.of(), Set.of(), budget());
-            var b = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime); b.check(); b.reserve(1);
+            var b = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime); b.charge(1); b.reserve(1);
             compiler.demandProgram(graph, b);
             if (cacheFull) check(b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4), "Cannot consume cache quota");
             check((compiler.demandProgram(graph, b) != null) != cacheFull, "Wrong independent quota admission");

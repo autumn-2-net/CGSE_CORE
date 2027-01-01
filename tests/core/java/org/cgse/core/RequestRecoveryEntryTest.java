@@ -28,22 +28,22 @@ public final class RequestRecoveryEntryTest {
         var old = new PlanningBudget(20, 100, 80, 0, 4096, () -> false, clock::get);
         old.start(); clock.set(20_000_000L); old.cancel();
         var next = old.independentSolve(() -> false);
-        next.check();
+        next.charge(1);
         check(next.searchWork() == 1 && next.compilationWork() == 0, "Fresh counters");
-        clock.addAndGet(19_000_000L); next.check();
+        clock.addAndGet(19_000_000L); next.charge(1);
         clock.addAndGet(1_000_000L);
-        expectLimit(next::check, PlanningStatus.Stop.TIMEOUT);
+        expectLimit(next::checkpoint, PlanningStatus.Stop.TIMEOUT);
         var work = old.independentSolve(() -> false);
-        for (int i = 0; i < 100; i++) work.check();
-        expectLimit(work::check, PlanningStatus.Stop.SEARCH_LIMIT);
+        for (int i = 0; i < 100; i++) work.charge(1);
+        expectLimit(() -> work.charge(1), PlanningStatus.Stop.SEARCH_LIMIT);
         var compilation = old.independentSolve(() -> false);
-        for (int i = 0; i < 80; i++) compilation.compilationCheck();
-        expectLimit(compilation::compilationCheck, PlanningStatus.Stop.SEARCH_LIMIT);
+        for (int i = 0; i < 80; i++) compilation.compilationCharge(1);
+        expectLimit(() -> compilation.compilationCharge(1), PlanningStatus.Stop.SEARCH_LIMIT);
         var memory = old.independentSolve(() -> false);
         memory.reserve(4096);
         expectLimit(() -> memory.reserve(1), PlanningStatus.Stop.MEMORY_LIMIT);
         memory.release(4096);
-        try { old.independentSolve(() -> true).check(); throw new AssertionError("Player cancellation lost"); }
+        try { old.independentSolve(() -> true).charge(1); throw new AssertionError("Player cancellation lost"); }
         catch (CancellationException expected) { checks++; }
     }
 
@@ -70,7 +70,7 @@ public final class RequestRecoveryEntryTest {
                 review = request.activeBudget();
                 check(review != budget && review.searchWork() > 0, "Preview lost its actual account");
                 long before = request.costs().totalCompilationWork();
-                review.compilationCheck();
+                review.compilationCharge(1);
                 check(request.costs().totalCompilationWork() == before + 1, "Source review missing from compilation work");
                 if (cancel) {
                     stop.set(true);

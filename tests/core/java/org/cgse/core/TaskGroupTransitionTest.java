@@ -65,7 +65,7 @@ public final class TaskGroupTransitionTest {
                         if (!control) throw new AssertionError("Reentered after " + mode);
                         return TaskState.FINISHED;
                     }
-                    budget.check();
+                    budget.charge(1);
                     if (!cursor.offer(data, 32, () -> 1, value -> releases.incrementAndGet()))
                         throw new AssertionError("Payload not reserved");
                     if (mode.equals("cancel")) budget.cancel();

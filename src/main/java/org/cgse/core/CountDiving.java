@@ -56,7 +56,7 @@ final class CountDiving implements AutoCloseable {
             downLocks = new int[lower.length];
             upLocks = new int[lower.length];
             for (var row : rows) for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (term.getValue().signum() < 0) downLocks[term.getKey()]++;
                 else if (term.getValue().signum() > 0) upLocks[term.getKey()]++;
             }
@@ -76,7 +76,7 @@ final class CountDiving implements AutoCloseable {
         if (complete) return true;
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.charge(1);
             if (active == null) {
                 if (pending.isEmpty()) return finish("unresolved");
                 active = pending.pop();
@@ -111,7 +111,7 @@ final class CountDiving implements AutoCloseable {
                 boundBytes = bytes;
                 problem = new ArrayList<>(rows);
                 for (int i = 0; i < lower.length; i++) {
-                    budget.check();
+                    budget.charge(1);
                     if (lower[i].signum() != 0) problem.add(bound(i, lower[i], true));
                     if (upper[i] != null) problem.add(bound(i, upper[i], false));
                 }
@@ -155,7 +155,7 @@ final class CountDiving implements AutoCloseable {
         ExactRational bestDistance = null;
         boolean preferredUp = false;
         for (int i = 0; i < point.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (point[i].integral() || lower[i].equals(upper[i])) continue;
             var fraction = point[i].subtract(ExactRational.of(point[i].floor()));
             boolean up = upLocks[i] < downLocks[i] || upLocks[i] == downLocks[i] &&
@@ -203,7 +203,7 @@ final class CountDiving implements AutoCloseable {
     private boolean acceptRounded(ExactRational[] value) {
         BigInteger[] candidate = new BigInteger[lower.length];
         for (int i = 0; i < candidate.length; i++) {
-            budget.check();
+            budget.charge(1);
             var fraction = value[i].subtract(ExactRational.of(value[i].floor()));
             candidate[i] = (fraction.compareTo(new ExactRational(BigInteger.ONE, BigInteger.TWO)) > 0 ? value[i].ceil() : value[i].floor()).max(lower[i]);
             if (upper[i] != null) candidate[i] = candidate[i].min(upper[i]);
@@ -218,7 +218,7 @@ final class CountDiving implements AutoCloseable {
 
     private boolean rationalValid(ExactRational[] value) {
         for (int i = 0; i < value.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (value[i].compareTo(ExactRational.of(lower[i])) < 0 ||
                     upper[i] != null && value[i].compareTo(ExactRational.of(upper[i])) > 0)
                 return false;
@@ -226,7 +226,7 @@ final class CountDiving implements AutoCloseable {
         for (var row : rows) {
             ExactRational sum = ExactRational.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 sum = sum.add(value[term.getKey()].multiply(ExactRational.of(term.getValue())));
             }
             if (sum.compareTo(ExactRational.of(row.upper())) > 0) return false;

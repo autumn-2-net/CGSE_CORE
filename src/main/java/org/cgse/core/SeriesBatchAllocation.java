@@ -147,7 +147,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             if (root == null || external.contains(target)) return done = true;
             root.required = BigInteger.valueOf(amount);
             for (var seed : seeds.entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var item = node(seed.getKey());
                 if (item == null) return true;
                 item.required = item.required.add(BigInteger.valueOf(seed.getValue()));
@@ -182,7 +182,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             case RETURNS -> validateReturns();
             case ROOTS -> {
                 if (roots.hasNext()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var n = roots.next();
                     if (n.incoming == 0) pending.add(n);
                     n.consumers = n.incoming;
@@ -192,7 +192,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             case CONTRACT -> {
                 if (index == 0) phase = Phase.DEMAND;
                 else {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var n = order.get(--index);
                     if (n.pool == null && n.consumers == 1 && n.sources.size() == 1 && n.required.signum() == 0)
                         n.conversion = lot(n, n.sources.get(0));
@@ -214,7 +214,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             case PRICE -> price();
             case MIX -> {
                 if (at < options.size()) {
-                    budget.check();
+                    budget.charge(1);
                     var option = options.get(at++);
                     if (!nodes.get(option.input()).sources.isEmpty()) pricedIntermediate = true;
                     if (!cover.add(option.input(), option.output(), option.cost())) return done = true;
@@ -240,7 +240,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 }
             }
             case REFUND -> {
-                budget.check();
+                budget.charge(1);
                 if (channel == null && channels.hasNext()) channel = channels.next();
                 if (channel == null) verify();
                 else if (channel.emit(stock, batches, bindings, shortfall, budget)) channel = null;
@@ -288,7 +288,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         if (!target.equals(current.key)) intermediate = true;
         var recipe = sources.get(at++);
         if (recipe.inputs().size() > 1) severalInputs = true;
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (recipe.outputs().size() == 2 && recipe.inputs().size() == 1 && sources.size() == 1 &&
                 compiler.mode() == GraphMode.FULL) {
             if (!reserve(1024)) return;
@@ -315,7 +315,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 !reserve(192L + 128L * recipe.inputs().size())) { done = true; return; }
         current.sources.add(recipe);
         for (var input : recipe.inputs().keySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var n = node(input);
             if (n == null) return;
             n.incoming++;
@@ -339,7 +339,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             if (held.compareTo(units) >= 0) return false;
             units = units.subtract(held);
         }
-        budget.check();
+        budget.charge(1);
         var lots = CheckedAmounts.ceilDiv(units, BigInteger.valueOf(sink.outputs().get(target)));
         long bytes = 512L + 240L * sink.inputs().size();
         boolean choice = false;
@@ -441,7 +441,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         }
 
         void step() {
-            budget.check();
+            budget.charge(1);
             if (port >= ports.size()) {
                 // Resolve the remaining choices together before committing
                 // any ambiguous batch. Keep the greedy scan for models
@@ -483,19 +483,19 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 }
                 // Rank primary coverage and useful co-products relative
                 // to the share of the raw feed used. Only ranking rounds.
-                budget.check();
+                budget.charge(1);
                 double credit = Math.min(1.0, candidate.outputs().get(part) / gap.doubleValue());
                 if (sources.size() > 1) for (var output : candidate.outputs().entrySet()) {
                     budget.operations(PlanningBudget.Operation.SCAN, 0, 2);
                     var key = output.getKey();
                     var left = balance.get(key);
                     if (left == null || left.signum() >= 0 || key.equals(part)) continue;
-                    budget.check();
+                    budget.charge(1);
                     double wanted = sink.inputs().get(key) * lots.doubleValue();
-                    budget.check();
+                    budget.charge(1);
                     credit += -left.doubleValue() / wanted * Math.min(1.0, output.getValue() / wanted);
                 }
-                budget.check();
+                budget.charge(1);
                 credit *= held.doubleValue() / raw.getValue();
                 if (best == null || credit > score) {
                     best = candidate;
@@ -531,7 +531,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             budget.operation(PlanningBudget.Operation.INTEGER, Math.max(held.bitLength(), 128));
             balance.put(raw.getKey(), held.subtract(runs.multiply(unit)));
             for (var output : best.outputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = output.getKey();
                 var left = balance.get(key);
                 if (left == null || left.signum() >= 0) continue;
@@ -550,7 +550,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     }
 
     private void validateReturns() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (channel == null) {
             if (!channels.hasNext()) {
                 roots = nodes.values().iterator();
@@ -581,7 +581,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         }
         if (at < current.sources.size()) {
             for (var key : current.sources.get(at++).inputs().keySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var input = nodes.get(key);
                 if (--input.incoming == 0) pending.add(input);
             }
@@ -600,7 +600,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             }
             return;
         }
-        budget.check();
+        budget.charge(1);
         current = order.get(index++);
         need = current.required.subtract(PlanningInventory.exactAmount(stock, current.key));
         if (force && current.key.equals(target)) need = need.max(BigInteger.valueOf(amount));
@@ -642,7 +642,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     }
 
     private void price() {
-        budget.check();
+        budget.charge(1);
         var recipe = current.sources.get(at++);
         var option = lot(current, recipe);
         if (option == null) {
@@ -680,7 +680,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
 
         // After extracting free runs, a sub-lot remainder cannot discount
         // the first paid lot. Stop if divisibility does not guarantee this.
-        budget.check();
+        budget.charge(1);
         var unit = cost.gcd(linked.output());
         if (!unit.equals(cost) && !unit.equals(linked.output())) return null;
         var available = PlanningInventory.exactAmount(stock, input.getKey())
@@ -695,7 +695,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
 
     private void emit(GraphRecipe<K> r, BigInteger count) {
         if (count.signum() <= 0 || done) return;
-        budget.check();
+        budget.charge(1);
         if (!reserve(384L + count.bitLength())) return;
         if (current.pool != null) {
             if (reserve(672)) current.pool.add(r, count, budget);
@@ -707,7 +707,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         // Physical assembly independently checks its bill against the floor.
         if (blend != null || shipment != null || routed) return;
         for (var input : r.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var n = nodes.get(input.getKey());
             n.required = n.required.add(count.multiply(BigInteger.valueOf(input.getValue())));
         }

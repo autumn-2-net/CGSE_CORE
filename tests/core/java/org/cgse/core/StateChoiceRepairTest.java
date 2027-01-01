@@ -139,7 +139,7 @@ public final class StateChoiceRepairTest {
         budget = budget();
         try (var policy = StateChoiceRepair.<Integer>create(budget)) {
             check(policy.protect(new Rule(0, false)), "Initial protect failed");
-            for (int i = 0; i < 32_769; i++) budget.check();
+            for (int i = 0; i < 32_769; i++) budget.charge(1);
             check(policy.active() && policy.protect(new Rule(1, false)) && policy.score(use, 2) > policy.score(use, 1),
                     "Unrelated work retired retained feedback");
         }

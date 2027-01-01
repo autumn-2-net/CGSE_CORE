@@ -12,9 +12,9 @@ public final class HistoricalBudgetRangeTest {
         check(limit==4L*Integer.MAX_VALUE,"int expansion");
         var b=make(limit);long before=b.threadWork();b.charge(limit-1);
         check(b.nodes()==limit-1&&b.remainingWork()==1,"large cumulative work");
-        check(b.threadWork()-before==limit-1,"large thread work");b.check();
+        check(b.threadWork()-before==limit-1,"large thread work");b.charge(1);
         check(b.nodes()==limit&&b.remainingWork()==0,"exact boundary");
-        try{b.check();throw new AssertionError("missing exhaustion");}catch(PlanningBudget.Exhausted expected){}
+        try{b.charge(1);throw new AssertionError("missing exhaustion");}catch(PlanningBudget.Exhausted expected){}
         check(b.nodes()==limit+1&&b.remainingWork()==0,"overshoot must stay nonnegative");
         System.out.println("INT_MAX_PASS limit="+limit+" nodes="+b.nodes());
         var recipe=new GraphRecipe<String>("r","r",List.of(new GraphRecipe.Slot<>("A",1)),Map.of("T",1L));
@@ -33,7 +33,7 @@ public final class HistoricalBudgetRangeTest {
         // A separate extreme API diagnostic, not reachable from the int config.
         b=make(Long.MAX_VALUE);long bulk=Long.MAX_VALUE/PlanningBudget.WORK_SCALE;
         for(int i=0;i<4;i++){
-            String state="accepted";try{if(i==1)b.check();else b.charge(bulk);}catch(PlanningBudget.Exhausted e){state=e.limit().name();}
+            String state="accepted";try{if(i==1)b.charge(1);else b.charge(bulk);}catch(PlanningBudget.Exhausted e){state=e.limit().name();}
             System.out.println("LONG_API iteration="+i+" state="+state+" nodes="+b.nodes()+" remaining="+b.remainingWork());
         }
         System.out.println("PASS checked_int_chain_assertions="+checks);

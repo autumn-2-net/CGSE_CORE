@@ -267,7 +267,7 @@ final class CountPartition implements CountCursor {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

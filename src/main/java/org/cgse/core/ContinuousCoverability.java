@@ -40,7 +40,7 @@ final class ContinuousCoverability<K> implements AutoCloseable {
         this.model = model;
         this.budget = budget;
         for (K key : model.keys) {
-            budget.check();
+            budget.charge(1);
             if (PlanningInventory.exactAmount(model.stock, key).compareTo(model.goal(key)) < 0) {
                 // Transition maps plus both signs of the state equation.
                 // The LP separately owns its tableau, prices and basis.
@@ -87,7 +87,7 @@ final class ContinuousCoverability<K> implements AutoCloseable {
             var inputs = new ArrayList<Integer>();
             var outputs = new ArrayList<Integer>();
             for (var port : recipe.inputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = port.getKey();
                 var id = model.ids.get(key);
                 if (id == null) continue;
@@ -96,7 +96,7 @@ final class ContinuousCoverability<K> implements AutoCloseable {
                 add(id, RecipeCountModel.change(recipe, key));
             }
             for (var port : recipe.executionOutputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var id = model.ids.get(port.getKey());
                 if (id == null || port.getValue() <= 0) continue;
                 outputs.add(id);
@@ -148,7 +148,7 @@ final class ContinuousCoverability<K> implements AutoCloseable {
                 int column = term.getKey();
                 if (column < counts.length) {
                     if (counts[column].signum() == 0) continue;
-                    budget.check();
+                    budget.charge(1);
                     sum.add(term.getValue(), counts[column]);
                 } else if (term.getValue().signum() > 0) source = column;
                 else drain = column;
@@ -170,7 +170,7 @@ final class ContinuousCoverability<K> implements AutoCloseable {
     boolean step() {
         if (result != null) return true;
         if (closure != null) return refine();
-        if (solving == null) budget.check();
+        if (solving == null) budget.charge(1);
         if (equationIndex < model.keys.size()) {
             build();
             return false;
@@ -266,7 +266,7 @@ final class ContinuousCoverability<K> implements AutoCloseable {
                 }
                 next = t + 1;
                 if (fired.get(t)) continue;
-                budget.check();
+                budget.charge(1);
                 var transition = transitions.get(t);
                 var inputs = reverse ? transition.outputs() : transition.inputs();
                 var outputs = reverse ? transition.inputs() : transition.outputs();

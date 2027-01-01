@@ -127,7 +127,7 @@ final class CapturedCertification<K> implements AutoCloseable {
         this.sourceSize = sourceSize;
         this.order = order;
         this.budget = budget;
-        bounds = new CapturedBounds<>(rules, order, budget::check, n -> {
+        bounds = new CapturedBounds<>(rules, order, () -> budget.charge(1), n -> {
             if (n.bitLength() > Long.SIZE) budget.charge((n.bitLength() - 1L) / Long.SIZE);
         });
     }
@@ -153,7 +153,7 @@ final class CapturedCertification<K> implements AutoCloseable {
         var key = payment.keySet().iterator().next();
         if (order.target().equals(key) || order.external().contains(key)) return false;
         var floor = paid.floor();
-        if (floor != null) budget.check();
+        if (floor != null) budget.charge(1);
         if ((floor == null || !floor.lower().equals(floor.debit(key, payment.get(key)))) &&
                 !bounds.blocked(payment, key, null)) return false;
         tightBill = payment;
@@ -432,7 +432,7 @@ final class CapturedCertification<K> implements AutoCloseable {
             var deficits = activation.deficits();
             if (fractionalSaving && deficits.isEmpty()) return false;
             if (word != null) for (var seed : word.seeds().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = seed.getKey();
                 if (seed.getValue() > order.required().getOrDefault(key, 0L) &&
                         bill.getOrDefault(key, BigInteger.ZERO).compareTo(deficits.getOrDefault(key, BigInteger.ZERO)) > 0)
@@ -467,11 +467,11 @@ final class CapturedCertification<K> implements AutoCloseable {
                 bindings = support.iterator();
             }
             if (!bindings.hasNext() || fractionalSaving && triedUnit.size() == bill.size()) return true;
-            budget.check();
+            budget.charge(1);
             var recipe = word.recipes().get(bindings.next());
             long q = 0;
             for (var input : recipe.inputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = input.getKey();
                 if (!bill.containsKey(key)) continue;
                 long debit = input.getValue() - recipe.configurationInputs().getOrDefault(key, 0L);
@@ -490,7 +490,7 @@ final class CapturedCertification<K> implements AutoCloseable {
             // stock covering all lost outputs. This settles no integer claim.
             if (fractionalSaving || q == 0 || recipe.outputs().containsKey(order.target())) return false;
             for (var output : recipe.executionOutputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = output.getKey();
                 if (order.external().contains(key)) continue;
                 long lost = 1 + (output.getValue() - 1) / q;
@@ -574,7 +574,7 @@ final class CapturedCertification<K> implements AutoCloseable {
                 if (opening == null && rules.isEmpty()) {
                     if (!reserve(1024 + 192L * (bill.size() + order.required().size() + (word == null ? 0L : word.seeds().size())))) return true;
                     for (K key : bill.keySet()) {
-                        budget.check();
+                        budget.charge(1);
                         if (order.target().equals(key) || order.external().contains(key)) return true;
                     }
                 }
@@ -592,19 +592,19 @@ final class CapturedCertification<K> implements AutoCloseable {
                     if (recipe == null) return true;
                     if (opening == null && !reserve(640 + 48L * CapturedRecipe.structuralSize(
                             recipe.inputs(), recipe.outputs()))) return declineIndex();
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     for (var input : recipe.inputs()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (input.multiplier() <= 0) return true;
                         for (var c : input.candidates()) {
-                            budget.compilationCheck();
+                            budget.compilationCharge(1);
                             if (c.stack().amount() <= 0 || c.reusable() && !c.configuration()) return true;
                             if (opening == null && (!admit(c.stack().what()) ||
                                     c.remaining() != null && !admit(c.remaining()))) return declineIndex();
                         }
                     }
                     for (var output : recipe.outputs()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (output.amount() < 0) return true;
                         if (opening == null && !admit(output.what())) return declineIndex();
                     }
@@ -845,7 +845,7 @@ final class CapturedCertification<K> implements AutoCloseable {
     // the prefix need. Decline the seed claim if that test is inconclusive.
     private boolean returnsCovered() {
         for (var recipe : word.recipes().values()) for (K key : recipe.outputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (!order.external().contains(key) && word.initial().getOrDefault(key, BigInteger.ZERO)
                     .compareTo(BigInteger.valueOf(word.seeds().getOrDefault(key, 0L))) > 0) return false;
         }

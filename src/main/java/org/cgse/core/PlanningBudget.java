@@ -279,14 +279,6 @@ public final class PlanningBudget {
         return phase;
     }
 
-    public void check() {
-        chargeTicks(WORK_SCALE);
-    }
-
-    public void compilationCheck() {
-        chargeTicks(WORK_SCALE, true);
-    }
-
     int compilationScan() {
         chargeTicks(Operation.SCAN.ticks, true);
         return Operation.SCAN.ticks;
@@ -436,12 +428,13 @@ public final class PlanningBudget {
         return remainingCachePreparationTicks() / WORK_SCALE;
     }
 
-    void compilationCharge(long units) {
+    /** Charge concrete model construction or compilation work. */
+    public void compilationCharge(long units) {
         chargeTicks(toTicks(units), true);
     }
 
-    /** Account bounded independent checker work without a second per-unit loop. */
-    void charge(long units) {
+    /** Charge concrete search or verification work. For cancellation and deadlines use checkpoint(). */
+    public void charge(long units) {
         chargeTicks(toTicks(units));
     }
 
@@ -646,7 +639,9 @@ public final class PlanningBudget {
 
     void relay() {
         checkpoint();
-        if (countThreadWork) workerWork().relayTicks += WORK_SCALE;
+        var worker = workerWork();
+        worker.management.relays++;
+        if (countThreadWork) worker.relayTicks += WORK_SCALE;
     }
 
     long serviceSince(long mark) { return combinedUnits(serviceTicks() - mark, 0); }
@@ -793,8 +788,13 @@ public final class PlanningBudget {
     void dispatch(long units) {
         checkpoint();
         if (units < 0) throw new IllegalArgumentException("Negative dispatch work");
-        if (countThreadWork) workerWork().auxiliaryTicks += units * WORK_SCALE;
+        var worker = workerWork();
+        worker.management.dispatch += units;
+        if (countThreadWork) worker.auxiliaryTicks += units * WORK_SCALE;
     }
+
+    /** Independent of algorithm tracing and of the request's work limits. */
+    public ManagementMetrics managementMetrics() { return workers.snapshot(); }
 
     /** Cancellation/time check without charging another search state. */
     public void checkpoint() {

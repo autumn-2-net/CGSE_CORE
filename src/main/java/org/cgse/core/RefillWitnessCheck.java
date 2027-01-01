@@ -189,7 +189,7 @@ final class RefillWitnessCheck<K> {
             if (plan.status().executable() != plan.missingExact().isEmpty() || !PlanRetention.usable(plan)) return true;
         }
         for (boolean first = true; replay == null && (first || budget.continueTurn()); first = false) {
-            budget.check();
+            budget.charge(1);
             if (seeds.hasNext()) {
                 var entry = seeds.next();
                 if (plan.seeds().getOrDefault(entry.getKey(), 0L) < entry.getValue()) {

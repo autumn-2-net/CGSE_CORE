@@ -127,7 +127,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
 
     boolean step() {
         do {
-            budget.check();
+            budget.charge(1);
             if (advance()) return true;
         } while (budget.continueTurn());
         return false;

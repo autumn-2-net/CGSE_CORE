@@ -39,7 +39,7 @@ final class ExactColumnProgram implements AutoCloseable {
         if (result != null) return true;
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.charge(1);
             if (master == null) {
                 columns = selected.stream().toArray();
                 int[] inverse = new int[objective.length];
@@ -52,7 +52,7 @@ final class ExactColumnProgram implements AutoCloseable {
                     var row = rows.get(r);
                     Map<Integer, BigInteger> terms = new LinkedHashMap<>();
                     for (var e : row.terms().entrySet()) {
-                        budget.check();
+                        budget.charge(1);
                         if (inverse[e.getKey()] >= 0) terms.put(inverse[e.getKey()], e.getValue());
                     }
                     if (terms.isEmpty() && row.upper().signum() >= 0) continue;
@@ -82,11 +82,11 @@ final class ExactColumnProgram implements AutoCloseable {
             Arrays.fill(sums, ExactRational.ZERO);
             ExactRational bound = ExactRational.ZERO;
             for (int r = 0; r < rows.size(); r++) {
-                budget.check();
+                budget.charge(1);
                 if (weights[r].signum() == 0) continue;
                 bound = bound.add(weights[r].multiply(ExactRational.of(rows.get(r).upper())));
                 for (var e : rows.get(r).terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     sums[e.getKey()] = sums[e.getKey()].add(weights[r].multiply(ExactRational.of(e.getValue())));
                 }
             }
@@ -96,7 +96,7 @@ final class ExactColumnProgram implements AutoCloseable {
             int best = -1, companions = 0;
             ExactRational bestCost = ExactRational.ZERO;
             for (int j = 0; j < sums.length; j++) {
-                budget.check();
+                budget.charge(1);
                 ExactRational cost = farkas ? sums[j] : sums[j].subtract(ExactRational.of(objective[j]));
                 if (cost.signum() >= 0) continue;
                 if (selected.get(j)) return finish(ExactLinearProgram.Result.UNKNOWN);
@@ -125,7 +125,7 @@ final class ExactColumnProgram implements AutoCloseable {
                 ExactRational attained = ExactRational.ZERO;
                 for (int j = 0; j < columns.length; j++) candidate[columns[j]] = local[j];
                 for (int j = 0; j < candidate.length; j++) {
-                    budget.check();
+                    budget.charge(1);
                     if (candidate[j].signum() < 0) return finish(ExactLinearProgram.Result.UNKNOWN);
                     attained = attained.add(candidate[j].multiply(ExactRational.of(objective[j])));
                 }
@@ -133,7 +133,7 @@ final class ExactColumnProgram implements AutoCloseable {
                 for (var row : rows) {
                     ExactRational sum = ExactRational.ZERO;
                     for (var e : row.terms().entrySet()) {
-                        budget.check();
+                        budget.charge(1);
                         sum = sum.add(candidate[e.getKey()].multiply(ExactRational.of(e.getValue())));
                     }
                     if (sum.compareTo(ExactRational.of(row.upper())) > 0) throw new IllegalStateException("Priced witness violates original row");

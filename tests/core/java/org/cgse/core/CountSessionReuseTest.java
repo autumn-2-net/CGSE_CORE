@@ -73,7 +73,7 @@ public final class CountSessionReuseTest {
             try (var model = RecipeCountModel.forShell(variants.get(version), Map.of("goal", BigInteger.ONE),
                     Map.of("ore", version == 0 ? 4L : 2L, "raw", 1L), version == 3 ? Set.of("ore") : Set.of(), b)) {
                 var depleted = new PlanningBudget(0, 1, 1, 0, 1L << 20, () -> false, System::nanoTime);
-                depleted.check();
+                depleted.charge(1);
                 check(CountReceiptChecks.replay(cache, model, depleted).isEmpty(), "Stale bound survived changed complete supply semantics " + version);
                 check(depleted.cacheAccessWork() > 0 && depleted.failureDetail().isEmpty() && depleted.reservedBytes() == 0,
                         "An inapplicable support forced an arithmetic replay");

@@ -23,7 +23,7 @@ public final class CooperativeWorkTest {
         var b = new PlanningBudget(0, 100_000, () -> false);
         try (var visit = new WorkerVisit(4096, 1).begin(b)) {
             if (b.yieldRequested()) throw new AssertionError("A fresh visit cannot make progress");
-            b.check();
+            b.charge(1);
             if (!b.yieldRequested()) throw new AssertionError("Wall time ignored by inner cursor");
         }
         try (var visit = new WorkerVisit(4096, 1_000_000_000L).begin(b)) {

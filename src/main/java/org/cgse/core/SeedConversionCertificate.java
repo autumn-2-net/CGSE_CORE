@@ -51,7 +51,7 @@ final class SeedConversionCertificate<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         try { return advance(); }
         catch (ExactRational.PrecisionLimit unsupported) { phase = Phase.DONE; return true; }
     }

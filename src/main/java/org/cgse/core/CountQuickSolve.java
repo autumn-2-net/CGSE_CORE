@@ -193,7 +193,7 @@ final class CountQuickSolve implements AutoCloseable {
         BitSet taken = new BitSet();
         var missing = new LinkedHashSet<Set<Integer>>();
         for (var row : source) {
-            budget.check();
+            budget.charge(1);
             if (!unitCapacity(row, lower, upper)) continue;
             var ids = row.terms().keySet();
             if (ids.stream().anyMatch(taken::get)) continue;

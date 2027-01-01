@@ -230,8 +230,8 @@ public final class ReplayBindingBudgetTest {
         ports.set(width - 1, new GraphRecipe.Slot<>(new Key(3), 1, width - 1));
         f.rows.set(0, new GraphRecipe<>("make", "binding", ports, Map.of(PRODUCT, 1L)));
         var b = budget(1, 1);
-        b.check();
-        b.compilationCheck();
+        b.charge(1);
+        b.compilationCharge(1);
         long paid = b.threadTicks(), before = b.serviceTicks();
         check(f.replay(b, false, f.stock) == null && f.last.reads > 0, "accepted changed input");
         check((path == Path.SUFFIX || b.diagnostics().contains("reason=recipe_semantics")) &&
@@ -281,8 +281,8 @@ public final class ReplayBindingBudgetTest {
         check(tight.reservedBytes() == 0, "retained a partial name index");
         for (boolean cancel : List.of(true, false)) {
             var b = budget(1, 1);
-            b.check();
-            b.compilationCheck();
+            b.charge(1);
+            b.compilationCharge(1);
             long start = b.serviceTicks(), paid = b.threadTicks();
             try (var replay = new CapturedPlanReuse<>(old.previous, List.of(changed, old.entries.get(0)),
                     Map.of(PRODUCT, List.of(0, 1)), order, false, b, 0, false, new CapturedDeclarations(old.entries), null)) {

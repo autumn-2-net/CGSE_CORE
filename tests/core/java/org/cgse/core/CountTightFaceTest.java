@@ -39,7 +39,7 @@ public final class CountTightFaceTest {
             while (!(executor != null && (visits & 1) == 0 ? executor.submit(arm::step).get() : arm.step())) {
                 check(arm.counts() == null);
                 visits++;
-                budget.check(); // Unrelated service between visits.
+                budget.charge(1); // Unrelated service between visits.
             }
             check(arm.work() + visits == budget.searchWork());
             var point = arm.counts();

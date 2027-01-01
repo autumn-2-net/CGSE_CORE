@@ -42,7 +42,7 @@ final class WordBindings {
     long pendingLeaves() { return visitRequired(seen.get(next)) ? deferred + outgoing() : deferred; }
 
     PlanStep.Batch visit(PlanningBudget budget) {
-        budget.check();
+        budget.charge(1);
         var current = next;
         PlanStep.Batch binding = null;
         Boolean previous = seen.get(current);
@@ -70,7 +70,7 @@ final class WordBindings {
         var frame = siblings.peek();
         if (frame == null) next = null;
         else {
-            budget.check();
+            budget.charge(1);
             live = frame.live();
             next = frame.children().next();
             deferred--;

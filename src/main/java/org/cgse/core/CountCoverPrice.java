@@ -67,7 +67,7 @@ final class CountCoverPrice {
         do {
             if (unweighed != 0) weigh();
             else {
-                budget.check();
+                budget.charge(1);
                 visit();
                 if (depth < 0) return finish();
             }

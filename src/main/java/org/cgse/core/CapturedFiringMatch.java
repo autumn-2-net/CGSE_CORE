@@ -94,7 +94,7 @@ final class CapturedFiringMatch<K> {
         }
 
         boolean step() {
-            budget.check();
+            budget.charge(1);
             if (position < recipe.inputs().size()) {
                 var input = recipe.inputs().get(position);
                 budget.operations(PlanningBudget.Operation.SCAN, 0, input.candidates().size());
@@ -244,7 +244,7 @@ final class CapturedFiringMatch<K> {
 
         boolean step() {
             if (finished) return true;
-            budget.check();
+            budget.charge(1);
             if (entries.hasNext()) {
                 var entry = entries.next();
                 var stock = entry.getValue();
@@ -360,26 +360,26 @@ final class CapturedFiringMatch<K> {
         // Tied cuts: prefer a saturated material over its equally tight
         // incoming marginals. This bound survives reallocation across slots.
         for (var stock : stocks.values()) {
-            budget.check();
+            budget.charge(1);
             if (stock.seen == visit || stock.room.signum() != 0 || stock.paid.signum() == 0) continue;
             boolean inside = true;
             for (var edge : stock.edges) {
-                budget.check();
+                budget.charge(1);
                 if (edge.used.signum() > 0 && edge.slot.seen != visit) { inside = false; break; }
             }
             if (inside) stock.seen = visit;
         }
         for (var slot : queue) {
-            budget.check();
+            budget.charge(1);
             demand = demand.add(slot.demand);
             shortfall = shortfall.add(slot.unpaid);
             for (var edge : slot.edges) {
-                budget.check();
+                budget.charge(1);
                 if (edge.stock.seen != visit) outside.add(edge.column);
             }
         }
         for (var entry : stocks.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (entry.getValue().seen == visit) units.put(entry.getKey(), entry.getValue().unit);
         }
         return new Cut<>(demand, shortfall, units, outside);
@@ -389,10 +389,10 @@ final class CapturedFiringMatch<K> {
     // external choices stay on the boundary: their stock is not measurable.
     Cut<K> relax(Set<K> external, Function<K, BigInteger> available) {
         for (var entry : stocks.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (external.contains(entry.getKey())) continue;
             for (var edge : entry.getValue().edges) {
-                budget.check();
+                budget.charge(1);
                 edge.limit = edge.slot.demand;
             }
         }
@@ -405,14 +405,14 @@ final class CapturedFiringMatch<K> {
         for (var slot : slots) {
             var moved = ZERO;
             for (var edge : slot.edges) {
-                budget.check();
+                budget.charge(1);
                 var old = candidate[edge.column];
                 if (old.compareTo(edge.used) >= 0) continue;
                 moved = moved.add(edge.used.subtract(old));
                 candidate[edge.column] = edge.used;
             }
             for (var edge : slot.edges) {
-                budget.check();
+                budget.charge(1);
                 if (moved.signum() == 0) break;
                 var old = candidate[edge.column];
                 var back = old.subtract(edge.used).min(moved);
@@ -430,7 +430,7 @@ final class CapturedFiringMatch<K> {
     boolean fill(BigInteger[] point) {
         if (!uniform || !complete) return false;
         for (var slot : slots) for (var edge : slot.edges) {
-            budget.check();
+            budget.charge(1);
             point[edge.column] = edge.used;
         }
         return true;
@@ -439,7 +439,7 @@ final class CapturedFiringMatch<K> {
     void writeBatch(Map<Integer, Long> copies) {
         if (!uniform || !complete) return;
         for (var slot : slots) for (var edge : slot.edges) {
-            budget.check();
+            budget.charge(1);
             if (edge.used.signum() == 0) copies.remove(edge.column);
             else copies.put(edge.column, edge.used.longValueExact());
         }

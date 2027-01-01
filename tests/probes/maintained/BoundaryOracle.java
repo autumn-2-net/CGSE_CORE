@@ -103,7 +103,7 @@ public final class BoundaryOracle {
                     jobs.add(executor.submit(() -> {
                         long start = b.threadTicks();
                         for (int i = 0; i < 1000; i++) {
-                            b.check();
+                            b.charge(1);
                             history.observe(id, i % 2, new ExactRational(O, BigInteger.TWO), i % 17);
                         }
                         b.strategyTicks("worker" + id, b.threadTicks() - start, 17);

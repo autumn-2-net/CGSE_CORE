@@ -40,7 +40,7 @@ final class CountPlaceSets<K> implements AutoCloseable {
         if (done) return true;
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.charge(1);
             if (low == null) return done = !initialize();
             if (recipe < model.recipes.size()) {
                 GraphRecipe<K> rule = model.recipes.get(recipe++);
@@ -72,7 +72,7 @@ final class CountPlaceSets<K> implements AutoCloseable {
             if (selected == null) return done = kind != Kind.CONSERVATION;
             candidate = new LinkedHashSet<>();
             for (int i = 0; i < selected.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (selected[i].signum() > 0) candidate.add(keys.get(i));
             }
             if (candidate.isEmpty()) throw new IllegalStateException("Empty resource pool");
@@ -92,7 +92,7 @@ final class CountPlaceSets<K> implements AutoCloseable {
     private boolean initialize() {
         if (!reserve(1024L + 512L * model.keys.size())) return false;
         for (K key : model.keys) {
-            budget.check();
+            budget.charge(1);
             if (model.external.contains(key)) continue;
             ids.put(key, keys.size());
             keys.add(key);
@@ -114,13 +114,13 @@ final class CountPlaceSets<K> implements AutoCloseable {
         var premise = trap ? rule.inputs() : rule.outputs();
         var consequence = trap ? rule.outputs() : rule.inputs();
         for (K place : premise.keySet()) {
-            budget.check();
+            budget.charge(1);
             Integer id = ids.get(place);
             if (id == null || consequence.containsKey(place)) continue;
             var row = new TreeMap<Integer, BigInteger>();
             row.put(id, BigInteger.ONE);
             for (K next : consequence.keySet()) {
-                budget.check();
+                budget.charge(1);
                 Integer other = ids.get(next);
                 if (other != null) row.put(other, BigInteger.ONE.negate());
             }
@@ -130,7 +130,7 @@ final class CountPlaceSets<K> implements AutoCloseable {
             var members = new TreeMap<Integer, BigInteger>();
             var negative = new TreeMap<Integer, BigInteger>();
             for (int i = 0; i < keys.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 members.put(i, BigInteger.ONE);
                 negative.put(i, BigInteger.ONE.negate());
             }
@@ -172,7 +172,7 @@ final class CountPlaceSets<K> implements AutoCloseable {
         // exponential. Consumers need not wait for its enumeration.
         var block = new TreeMap<Integer, BigInteger>();
         for (K key : pool) {
-            budget.check();
+            budget.charge(1);
             block.put(ids.get(key), BigInteger.ONE);
         }
         return !add(new ExactLinearProgram.Constraint(block, BigInteger.valueOf(pool.size() - 1L)));
@@ -180,7 +180,7 @@ final class CountPlaceSets<K> implements AutoCloseable {
 
     private boolean touches(Map<K, Long> places) {
         for (K key : places.keySet()) {
-            budget.check();
+            budget.charge(1);
             if (candidate.contains(key)) return true;
         }
         return false;

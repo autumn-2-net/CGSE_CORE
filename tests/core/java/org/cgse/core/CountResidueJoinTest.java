@@ -345,7 +345,7 @@ public final class CountResidueJoinTest {
             int paid = 0;
             try {
                 while (paid <= perWorker) {
-                    budget.check();
+                    budget.charge(1);
                     paid++;
                 }
             } catch (PlanningBudget.Exhausted e) {

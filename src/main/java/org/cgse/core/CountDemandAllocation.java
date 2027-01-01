@@ -47,7 +47,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
 
     private boolean prepare() {
         while (measured < rows.size()) {
-            budget.check();
+            budget.charge(1);
             entries += rows.get(measured++).terms().size();
             if (budget.yieldRequested()) return false;
         }
@@ -59,7 +59,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
             low = new BigInteger[variables]; high = new BigInteger[variables];
             lowDepth = new int[variables]; highDepth = new int[variables];
             Arrays.fill(low, BigInteger.ZERO);
-            feedback = new CountLowerCycle(rows, low, high, budget, budget::check, null);
+            feedback = new CountLowerCycle(rows, low, high, budget, () -> budget.charge(1), null);
             deficits = new BigInteger[rows.size()];
         }
         while (columns.size() < variables) {
@@ -69,12 +69,12 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
         }
         while (indexed < rows.size()) {
             if (terms == null) {
-                budget.check();
+                budget.charge(1);
                 deficits[indexed] = rows.get(indexed).upper().negate();
                 terms = rows.get(indexed).terms().entrySet().iterator();
             }
             while (terms.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = terms.next();
                 if (term.getValue().signum() > 0) consumed.set(indexed);
                 columns.get(term.getKey()).add(new Edge(indexed, term.getValue()));
@@ -87,7 +87,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
         // Install raw capacities first, then the other rows in source order.
         while (pass < 2) {
             while (scan < rows.size()) {
-                budget.check();
+                budget.charge(1);
                 if (pass != 0 || producers.get(scan).length == 0) enqueue(scan);
                 scan++;
                 if (budget.yieldRequested()) return false;
@@ -105,8 +105,8 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
         if (choosing) return choose();
         // One sparse row per slice also bounds cancellation latency on long
         // upstream chains. The owner accounts all work against its scout cap.
-        budget.check();
         if (!queue.isEmpty()) {
+            budget.charge(1);
             int r = queue.removeFirst(); queued.clear(r);
             if (!propagate(r) && !done) backtrack();
             return done;
@@ -123,7 +123,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
     private boolean choose() {
         while (scan < deficits.length) {
             if (producer < 0) {
-                budget.check();
+                budget.charge(1);
                 if (!progress && (consumed.get(scan) || priorDebts[scan].signum() > 0) &&
                         deficits[scan].compareTo(priorDebts[scan]) < 0) progress = true;
                 if (deficits[scan].signum() <= 0) scan++;
@@ -131,7 +131,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
             } else {
                 int[] options = producers.get(scan);
                 while (producer < options.length) {
-                    budget.check();
+                    budget.charge(1);
                     int variable = options[producer++];
                     if (high[variable] == null || high[variable].compareTo(low[variable]) > 0) available++;
                     if (budget.yieldRequested()) return false;
@@ -160,7 +160,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
                 priorDebts = new BigInteger[deficits.length];
             }
             while (saved < deficits.length) {
-                budget.check();
+                budget.charge(1);
                 priorDebts[saved] = deficits[saved];
                 saved++;
                 if (budget.yieldRequested()) return false;
@@ -178,7 +178,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
         feedback.beginRow();
         sequence++;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int v = term.getKey();
             var a = term.getValue();
             if (a.signum() == 0) continue;
@@ -197,7 +197,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
                     tighten(unknown, true, CountBounds.lowerQuotient(slack, row.terms().get(unknown)), id);
         if (slack.signum() < 0) return false;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int v = term.getKey();
             var a = term.getValue();
             var next = CountBounds.tightenedEnd(slack, a, low[v], high[v]);
@@ -210,7 +210,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
         int best = -1, coverage = -1;
         BigInteger runs = null;
         for (int variable : producers.get(row)) {
-            budget.check();
+            budget.charge(1);
             BigInteger available = high[variable] == null ? null : high[variable].subtract(low[variable]);
             if (available != null && available.signum() <= 0) continue;
             BigInteger gain = rows.get(row).terms().get(variable).negate();
@@ -218,7 +218,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
             if (available != null) next = next.min(available);
             int covers = 0;
             for (var edge : columns.get(variable)) {
-                budget.check();
+                budget.charge(1);
                 if (edge.coefficient.signum() < 0 && deficits[edge.row].signum() > 0 &&
                         edge.coefficient.negate().multiply(next).compareTo(deficits[edge.row]) >= 0) covers++;
             }
@@ -264,7 +264,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
         if (conflict) return false;
         if ((minimum ? low : high)[variable].bitLength() > 1024) { done = true; return false; }
         for (var edge : columns.get(variable)) {
-            budget.check();
+            budget.charge(1);
             // Only lower bounds of consumers and upper bounds of producers
             // participate in a row minimum.
             if (minimum == (edge.coefficient.signum() > 0)) enqueue(edge.row);
@@ -291,7 +291,7 @@ final class CountDemandAllocation implements AlgorithmRequests.Task<BigInteger[]
         }
         var choice = undoing;
         for (int i = trail.size() - 1; i >= choice.mark; i--) {
-            budget.check(); var change = trail.remove(i);
+            budget.charge(1); var change = trail.remove(i);
             (change.minimum ? lowDepth : highDepth)[change.variable] = change.previousDepth;
             if (change.minimum) {
                 var previous = low[change.variable];

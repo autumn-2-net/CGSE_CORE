@@ -26,7 +26,7 @@ public final class CountBranchWorkspaceTest {
         var recipe = new GraphRecipe<>("a", "a", List.of(new GraphRecipe.Slot<>("x", 1)), Map.of("p", 1L));
         try (var s = new IntegerCountSearch<>(new GraphCompiler<>(List.of(recipe)), "p", 1,
                 funded ? Map.of("x", 1L) : Map.of(), Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
-            while (!s.step()) b.check();
+            while (!s.step()) b.charge(1);
             check(s.infeasible() != funded && (s.result() != null) == funded, "small original order");
             if (funded) PlanVerifier.verify(s.result());
         }

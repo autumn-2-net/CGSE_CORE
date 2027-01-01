@@ -131,7 +131,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 if (balance.blocked()) return finish(true);
                 balance = null;
             }
-            budget.check();
+            budget.charge(1);
             supply = new ConservationSupply<>(ports, recipes, stock, external, goals.keySet(), this::goal, budget);
             phase = Phase.SUPPLY;
             return false;
@@ -145,7 +145,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 // bounds before releasing them to run exact elimination.
                 return false;
             }
-            budget.check();
+            budget.charge(1);
             singleSourceLimit = supply.singleSourceLimit();
             boundedInputsOnly = supply.boundedInputsOnly();
             supply.close();
@@ -164,7 +164,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 matrix = new BigInteger[recipes.size()][];
             }
             if (index < recipes.size()) return buildRow();
-            budget.check();
+            budget.charge(1);
             elimination = new ConservationElimination(matrix, keys.size(), budget);
             phase = Phase.REDUCE;
         }
@@ -192,7 +192,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private boolean buildRow() {
         var recipe = recipes.get(index);
         if (matrix[index] == null) {
-            budget.check();
+            budget.charge(1);
             if (!tryWorkspace(ConservationElimination.rowBytes(keys.size(), ports(recipe)))) return finish(false);
             matrix[index] = new BigInteger[keys.size()];
             filled = 0;
@@ -206,7 +206,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             if (filled != row.length || budget.yieldRequested()) return false;
         }
         while (outputs.hasNext() || inputs.hasNext()) {
-            budget.check();
+            budget.charge(1);
             var key = outputs.hasNext() ? outputs.next() : inputs.next();
             row[ids.get(key)] = RecipeCountModel.delta(recipe, key);
             if (budget.yieldRequested()) return false;

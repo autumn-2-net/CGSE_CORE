@@ -60,7 +60,7 @@ final class CountMapping {
             var expression = coordinates.get(i);
             BigInteger value = expression.constant();
             for (var term : expression.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 value = value.add(term.getValue().multiply(values[term.getKey()]));
             }
             result[i] = value;
@@ -72,11 +72,11 @@ final class CountMapping {
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         BigInteger upper = input.upper();
         for (var term : input.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             Expression coordinate = coordinates.get(term.getKey());
             upper = upper.subtract(term.getValue().multiply(coordinate.constant));
             for (var entry : coordinate.terms.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 terms.merge(entry.getKey(), entry.getValue().multiply(term.getValue()), BigInteger::add);
             }
         }

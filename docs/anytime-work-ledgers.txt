@@ -56,7 +56,7 @@ synchronous call and close it before parking the state. A saved mark belongs
 only to that call and worker. PlanningBudget.Charges accumulates raw deltas
 when the two work classes can be pooled. Subtract before rounding so visits
 by other arms, a previous order, or a different worker cannot change a
-retained frontier's progress. A check made for a child by its caller can
+retained frontier's progress. A primitive paid by the caller can
 be included in the child's meter without a second debit to the request.
 See request-work-clocks.txt for the wide-model counterexample.
 

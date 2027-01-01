@@ -196,7 +196,7 @@ final class CountInterfaceSearch implements AutoCloseable {
 
     private boolean emit() {
         if (issuing == null) {
-            budget.check();
+            budget.charge(1);
             if (!budget.tryReserve(tupleBytes)) {
                 if (open == 0) return finish("tuple_memory");
                 producer.ready(false);
@@ -209,7 +209,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         // Finish the mixed-radix carry before publishing this tuple, so
         // coverage is known even if the last tuple settles immediately.
         while (carry < removed) {
-            budget.check();
+            budget.charge(1);
             int id = cutset[carry];
             if (next[id].compareTo(upper[id]) < 0) {
                 next[id] = next[id].add(BigInteger.ONE);
@@ -232,7 +232,7 @@ final class CountInterfaceSearch implements AutoCloseable {
     private boolean advance(Tuple tuple, AnytimeQueue.Ticket ticket) {
         if (tuple.cursor == blocks.size()) {
             if (!tuple.composing) {
-                budget.check();
+                budget.charge(1);
                 tuple.composing = true;
                 tuple.test = new CountRowCheck();
             }
@@ -300,7 +300,7 @@ final class CountInterfaceSearch implements AutoCloseable {
             return true;
         }
         while (tuple.copied < block.variables.length) {
-            budget.check();
+            budget.charge(1);
             int i = tuple.copied++;
             var value = local.values[i];
             if (value.compareTo(block.low[i]) < 0 || block.high[i] != null && value.compareTo(block.high[i]) > 0)

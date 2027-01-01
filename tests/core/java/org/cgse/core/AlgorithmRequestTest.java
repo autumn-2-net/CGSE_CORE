@@ -28,7 +28,7 @@ public final class AlgorithmRequestTest {
     private static Provider<Integer> counter(PlanningBudget b, String id, int stop) {
         return new Provider<>(b, id, () -> new Task<Integer>() {
             int position;
-            @Override public boolean step() { b.check(); return ++position == stop; }
+            @Override public boolean step() { b.charge(1); return ++position == stop; }
             @Override public Integer result() { return position; }
             @Override public void close() {}
         });
@@ -80,7 +80,7 @@ public final class AlgorithmRequestTest {
                 start.countDown();
                 try { check(release.await(5, TimeUnit.SECONDS)); }
                 catch (InterruptedException e) { throw new AssertionError(e); }
-                b.check();
+                b.charge(1);
                 return true;
             }
             @Override public Integer result() { return 9; }
@@ -192,7 +192,7 @@ public final class AlgorithmRequestTest {
         for (int i = 0; i < children; i++) inner.add(i);
         var p = new Provider<>(b, "nested", () -> new Task<Void>() {
             @Override public boolean step() {
-                try (var turn = inner.select().begin()) { turn.focus(); b.check(); }
+                try (var turn = inner.select().begin()) { turn.focus(); b.charge(1); }
                 return false;
             }
             @Override public Void result() { return null; }
@@ -204,7 +204,7 @@ public final class AlgorithmRequestTest {
                 var ticket = q.select();
                 try (var turn = ticket.begin()) {
                     if (ticket == owner) { selected++; check(!handle.step()); }
-                    else b.check();
+                    else b.charge(1);
                 }
             }
         }

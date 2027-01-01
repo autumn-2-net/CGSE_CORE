@@ -120,7 +120,7 @@ final class PlanRewrite {
 
         boolean step() {
             if (stack.isEmpty()) return true;
-            budget.check();
+            budget.charge(1);
             Frame frame = stack.peek();
             if (frame.mapped == null) frame.mapped = map(frame);
             if (frame.mapped == null) return false;

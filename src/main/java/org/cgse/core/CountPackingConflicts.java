@@ -32,7 +32,7 @@ final class CountPackingConflicts implements AutoCloseable {
             for (int c = 0; c < result.count; c++) {
                 long pending = result.masks[c];
                 while (pending != 0) {
-                    budget.check();
+                    budget.charge(1);
                     int id = Long.numberOfTrailingZeros(pending);
                     pending &= pending - 1;
                     if ((result.ones[c] & (1L << id)) != 0) result.rejectZero[id] |= 1L << c;
@@ -45,7 +45,7 @@ final class CountPackingConflicts implements AutoCloseable {
             for (int d = 0; d <= depth; d++) {
                 long live = all, fixed = variables & ~undecided[d];
                 while (fixed != 0 && live != 0) {
-                    budget.check();
+                    budget.charge(1);
                     int id = Long.numberOfTrailingZeros(fixed);
                     fixed &= fixed - 1;
                     live &= ~((selected[d] & (1L << id)) == 0 ? result.rejectZero[id] : result.rejectOne[id]);
@@ -61,7 +61,7 @@ final class CountPackingConflicts implements AutoCloseable {
                 }
             }
             if (useful == 0) return null;
-            for (int d = 0; d <= depth; d++) { budget.check(); result.eligible[d] &= useful; }
+            for (int d = 0; d <= depth; d++) { budget.charge(1); result.eligible[d] &= useful; }
             budget.note("count_packing_conflicts", "retained=" + Long.bitCount(useful) + "; selected=" + result.count);
             var accepted = result;
             result = null;
@@ -79,7 +79,7 @@ final class CountPackingConflicts implements AutoCloseable {
 
     void branch(int depth, int variable, boolean value) {
         long live = eligible[depth];
-        if (live != 0) budget.check();
+        if (live != 0) budget.charge(1);
         eligible[depth + 1] = live & ~(value ? rejectOne[variable] : rejectZero[variable]);
     }
 
@@ -87,7 +87,7 @@ final class CountPackingConflicts implements AutoCloseable {
     boolean propagate(int depth, long undecided, long[] forces) {
         long pending = eligible[depth];
         while (pending != 0) {
-            budget.check();
+            budget.charge(1);
             int c = Long.numberOfTrailingZeros(pending);
             pending &= pending - 1;
             long remaining = masks[c] & undecided;
@@ -104,7 +104,7 @@ final class CountPackingConflicts implements AutoCloseable {
     void assign(int depth, long zero, long one) {
         long pending = zero | one, live = eligible[depth];
         while (pending != 0 && live != 0) {
-            budget.check();
+            budget.charge(1);
             int id = Long.numberOfTrailingZeros(pending);
             pending &= pending - 1;
             live &= ~((one & (1L << id)) == 0 ? rejectZero[id] : rejectOne[id]);

@@ -47,13 +47,13 @@ final class CountSupplyEnvelope {
         this.reserveBytes = reserveBytes;
         assigned = new BigInteger[variables];
         options = new PriorityQueue<>((a, b) -> {
-            budget.check();
+            budget.charge(1);
             int c = a.spend.compareTo(b.spend);
             if (c == 0) c = a.debit.compareTo(b.debit);
             return c == 0 ? Integer.compare(a.column, b.column) : c;
         });
         queue = new PriorityQueue<>((a, b) -> {
-            budget.check();
+            budget.charge(1);
             int c = b.gain.multiply(a.cost).compareTo(a.gain.multiply(b.cost));
             return c == 0 ? Integer.compare(a.replacement.column, b.replacement.column) : c;
         });

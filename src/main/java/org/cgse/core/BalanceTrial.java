@@ -183,7 +183,7 @@ final class BalanceTrial<K> implements AutoCloseable {
         }
         if (assembly != null) return checkAssembly(false);
         if (paired != null) {
-            budget.check();
+            budget.checkpoint();
             if (!paired.step()) return false;
             if (paired.witness() == null) return true;
             paired.bindings(recipes);
@@ -235,7 +235,7 @@ final class BalanceTrial<K> implements AutoCloseable {
             values[index++] = flow.counts().get(recipe.id());
             if (!flow.gaps().isEmpty()) {
                 for (var key : recipe.inputs().keySet()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (funded.containsKey(key)) continue;
                     var have = PlanningInventory.exactAmount(stock, key);
                     var extra = flow.gaps().getOrDefault(key, BigInteger.ZERO);

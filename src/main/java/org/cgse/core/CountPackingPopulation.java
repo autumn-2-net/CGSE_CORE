@@ -600,7 +600,7 @@ final class CountPackingPopulation implements CountContinuation {
     private BigInteger[] point(Member point) {
         var x = structure.lower.clone();
         for (int i = 0; i < n; i++) {
-            budget.check();
+            budget.charge(1);
             int column = structure.columns[order[i]];
             if (span == null) x[column] = (point.bits[i >>> 6] & (1L << i)) == 0 ? BigInteger.ZERO : BigInteger.ONE;
             else {

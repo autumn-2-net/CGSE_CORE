@@ -49,7 +49,7 @@ final class CountLpSearch implements CountCursor.Proving {
         }
         column = new int[coordinates.roots().size()];
         for (int i = 0; i < column.length; i++) {
-            budget.check();
+            budget.charge(1);
             int root = coordinates.roots().get(i);
             column[i] = root < 0 ? -1 : inverse[Arrays.binarySearch(representatives, root)];
         }
@@ -77,7 +77,7 @@ final class CountLpSearch implements CountCursor.Proving {
         try {
             BigInteger[] lower = reduction.lower(), upper = reduction.upper();
             for (int i = 0; i < variables; i++) {
-                budget.check();
+                budget.charge(1);
                 if (lower[i].signum() < 0 || upper[i] == null || upper[i].compareTo(BigInteger.ONE) > 0) return null;
             }
             var source = new ArrayList<ExactLinearProgram.Constraint>();
@@ -89,7 +89,7 @@ final class CountLpSearch implements CountCursor.Proving {
                 int free = 0;
                 boolean rowWeighted = false;
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int id = term.getKey();
                     if (!CountLpProjection.finite(term.getValue())) return null;
                     BigInteger endpoint = term.getValue().signum() > 0 ? upper[id] : lower[id];

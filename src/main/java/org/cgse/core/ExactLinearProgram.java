@@ -589,7 +589,7 @@ final class ExactLinearProgram implements AutoCloseable {
             for (int i = 0; i < rows; i++) {
                 basic[i] = variables + i;
                 for (var term : this.constraints.get(i).terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     table[i][term.getKey()] = ExactRational.of(term.getValue());
                 }
                 table[i][variables] = ExactRational.ONE.negate();
@@ -718,7 +718,7 @@ final class ExactLinearProgram implements AutoCloseable {
         }
         if (probe != null) return probeStep();
         if (proposal != null) return proposeStep();
-        if (sparse == null) budget.check();
+        if (sparse == null) budget.charge(1);
         if (priced != null) {
             if (!priced.step()) return false;
             result = priced.result();
@@ -1013,7 +1013,7 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
     }
 
     private void chargePivot(ExactRational a, ExactRational b, ExactRational c, ExactRational d) {
@@ -1090,13 +1090,13 @@ final class ExactLinearProgram implements AutoCloseable {
         try {
             Map<Constraint, Integer> positions = new HashMap<>();
             for (int i = 0; i < inputRows.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 positions.putIfAbsent(inputRows.get(i), i);
             }
             ExactRational[] restored = new ExactRational[inputRows.size()];
             Arrays.fill(restored, ExactRational.ZERO);
             for (int i = 0; i < weights.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (weights[i].signum() == 0) continue;
                 Integer position = positions.get(constraints.get(i));
                 // A hot ancestor can retain a weaker row absent from the new

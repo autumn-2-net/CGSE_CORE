@@ -28,7 +28,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
         if (low.length != high.length || low.length < 2) return -1;
         var scan = new RowScan();
         for (int r = 0; r < rows.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var row = rows.get(r);
             if (row.terms().size() > 1 && scan.advance(row, low, high, budget, null) && scan.kind == Support.INTEGER)
                 return r;
@@ -56,7 +56,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
             while (entries.hasNext()) {
                 if (!first && blocked != null && budget.workerYieldRequested()) return false;
                 first = false;
-                budget.check();
+                budget.charge(1);
                 var term = entries.next();
                 int id = term.getKey();
                 if (id < 0 || id >= low.length || !finite(term.getValue())) {
@@ -172,7 +172,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
 
         CountLpLearning.Result advance() {
             while (point != null && index < columns.length) {
-                budget.check();
+                budget.charge(1);
                 point[columns[index]] = result.point[index];
                 if (integerPoint != null) integerPoint[columns[index]] = result.integerPoint[index];
                 index++;
@@ -181,13 +181,13 @@ final class CountIntegerLpLearning implements AutoCloseable {
             CountLpLearning.Cut cut = null;
             if (result.cut != null) {
                 while (coefficients.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var term = coefficients.next();
                     terms.put(columns[term.getKey()], term.getValue());
                     if (budget.workerYieldRequested()) return null;
                 }
                 while (weights.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var parent = weights.next();
                     parents.put(rowIds[parent.getKey()], parent.getValue());
                     if (budget.workerYieldRequested()) return null;
@@ -326,7 +326,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
                         pass = Pass.FILTER;
                         continue;
                     }
-                    if (scan.entries == null) budget.check();
+                    if (scan.entries == null) budget.charge(1);
                     var source = rows.get(row);
                     if (!scan.advance(source, low, high, budget, missing)) return false;
                     if (scan.kind == Support.NONE) { row++; continue; }
@@ -337,14 +337,14 @@ final class CountIntegerLpLearning implements AutoCloseable {
                 }
                 case UNION -> {
                     if (!ids.hasNext()) { row++; pass = Pass.SCAN; continue; }
-                    budget.check();
+                    budget.charge(1);
                     int id = ids.next();
                     if (first[row] < 0) first[row] = id;
                     else connect(parent, first[row], id);
                 }
                 case FILTER -> {
                     if (row < rows.size()) {
-                        budget.check();
+                        budget.charge(1);
                         if (first[row] >= 0 && find(parent, first[row]) == root) {
                             count++;
                             terms += rows.get(row).terms().size();
@@ -377,7 +377,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
                             bounds();
                             continue;
                         }
-                        budget.check();
+                        budget.charge(1);
                         if (first[row] >= 0) {
                             rowIds[next++] = row;
                             remapped = new ExactLinearProgram.RowBuilder();
@@ -385,7 +385,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
                             continue;
                         }
                     } else if (entries.hasNext()) {
-                        budget.check();
+                        budget.charge(1);
                         var term = entries.next();
                         int id = term.getKey();
                         if (parent[id] < 0) {
@@ -402,7 +402,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
                 }
                 case BOUNDS -> {
                     if (row == columns.length) return true;
-                    budget.check();
+                    budget.charge(1);
                     lower[row] = low[columns[row]];
                     upper[row] = high[columns[row]];
                     row++;

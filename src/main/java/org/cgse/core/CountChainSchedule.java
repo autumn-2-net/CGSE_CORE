@@ -40,7 +40,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
     static <K> CountChainSchedule<K> entries(CountScheduleInput<K> model, PlanningBudget budget) {
         BigInteger total = BigInteger.ZERO;
         for (K key : model.keys) {
-            budget.check();
+            budget.charge(1);
             total = total.add(PlanningInventory.exactAmount(model.stock, key));
         }
         BigInteger[] counts = new BigInteger[model.recipes.size()];
@@ -70,21 +70,21 @@ final class CountChainSchedule<K> implements AutoCloseable {
         if (!reserve(2048L + 192L * counts.length + (summaries == null ? 640L : 320L) * ports)) return;
         try {
             for (int i = 0; i < counts.length; i++) {
-                budget.check();
+                budget.charge(1);
                 var r = model.recipes.get(i);
                 if (summaries == null)
                     primitive.add(counts[i].signum() > 0 ? SequenceSummary.recipe(r) : SequenceSummary.empty());
                 if (counts[i].signum() <= 0) continue;
                 unfinished++;
                 for (K key : r.inputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     consumers.computeIfAbsent(key, unused -> new ArrayList<>()).add(i);
                     held.put(key, PlanningInventory.exactAmount(model.stock, key));
                 }
                 // Stock of a coproduct can fund a later chain even if it is
                 // absent from the backward model's constrained resource list.
                 for (K key : r.outputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     held.put(key, PlanningInventory.exactAmount(model.stock, key));
                     produced.add(key);
                     if (r.outputs().size() == 1 && model.goal(key).signum() == 0 && !model.external.contains(key) &&
@@ -100,7 +100,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        budget.check();
+        budget.charge(1);
         if (phase == 0) discover();
         else schedule();
         return complete;
@@ -111,7 +111,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
             int id = cursor++;
             if (remaining[id].signum() == 0) return;
             if (!entriesOnly) for (var e : primitive.get(id).required().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!model.external.contains(e.getKey()) && held.getOrDefault(e.getKey(), BigInteger.ZERO).compareTo(e.getValue()) < 0)
                     return;
             }
@@ -127,14 +127,14 @@ final class CountChainSchedule<K> implements AutoCloseable {
         }
         if (pending.isEmpty()) {
             for (var call : calls) for (K key : call.summary.required().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!model.external.contains(key) && call.summary.required(key).signum() > 0 &&
                         call.summary.delta(key).signum() >= 0) returned.add(key);
             }
             // Primitive suffixes release stocked intermediate seeds too. Keep
             // their real identities and multiplicities alongside complete calls.
             for (int i = 0; i < remaining.length; i++) if (remaining[i].signum() > 0) {
-                budget.check();
+                budget.charge(1);
                 calls.add(new Call<>(List.of(i), primitive.get(i), 0));
             }
             calls.sort(Comparator.<Call<K>>comparingInt(this::priority).reversed()
@@ -151,7 +151,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
             var port = last.outputs().entrySet().iterator().next();
             var next = consumers.getOrDefault(port.getKey(), List.of());
             for (int id : next) {
-                budget.check();
+                budget.charge(1);
                 var recipe = model.recipes.get(id);
                 // Equal port rates need no speculative throughput rounding.
                 // Omitted unequal-rate or cyclic words leave all old searches.
@@ -178,7 +178,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
         if (returned.isEmpty()) return 0;
         boolean preserves = false;
         for (K key : call.summary.keys()) {
-            budget.check();
+            budget.charge(1);
             if (!returned.contains(key)) continue;
             if (call.summary.delta(key).signum() > 0) return 2;
             if (call.summary.required(key).signum() > 0 && call.summary.delta(key).signum() == 0) preserves = true;
@@ -189,7 +189,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
     private boolean drainsReturn(Call<K> call) {
         if (returned.isEmpty()) return false;
         for (var e : call.summary.delta().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (e.getValue().signum() < 0 && returned.contains(e.getKey())) return true;
         }
         return false;
@@ -223,7 +223,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
             // or spending an existing catalyst remains the main solver's job.
             boolean consumesEntry = false;
             for (K key : call.summary.required().keySet()) if (call.summary.required(key).signum() > 0) {
-                budget.check();
+                budget.charge(1);
                 if (entries.contains(key) && call.summary.delta(key).signum() < 0) consumesEntry = true;
                 else if (produced.contains(key) && !model.external.contains(key)) return;
             }
@@ -232,12 +232,12 @@ final class CountChainSchedule<K> implements AutoCloseable {
         BigInteger copies = null;
         // Discovery never repeats a primitive inside one word.
         for (int id : call.word) {
-            budget.check();
+            budget.charge(1);
             copies = copies == null ? remaining[id] : copies.min(remaining[id]);
         }
         if (copies == null || copies.signum() == 0) return;
         for (K key : call.summary.keys()) if (!model.external.contains(key)) {
-            budget.check();
+            budget.charge(1);
             BigInteger available = held.getOrDefault(key, BigInteger.ZERO), need = call.summary.required(key);
             if (available.compareTo(need) < 0) return;
             BigInteger delta = call.summary.delta(key);
@@ -248,13 +248,13 @@ final class CountChainSchedule<K> implements AutoCloseable {
         programBytes += bytes;
         var steps = new ArrayList<PlanStep>(call.word.size());
         for (int id : call.word) {
-            budget.check();
+            budget.charge(1);
             steps.add(new PlanStep.Batch(model.recipes.get(id).id(), 1));
             remaining[id] = remaining[id].subtract(copies);
             if (remaining[id].signum() == 0) unfinished--;
         }
         for (var e : call.summary.delta().entrySet()) if (!model.external.contains(e.getKey())) {
-            budget.check();
+            budget.charge(1);
             held.merge(e.getKey(), e.getValue().multiply(copies), BigInteger::add);
         }
         program.add(PlanStep.repeat(steps.size() == 1 ? steps.get(0) : new PlanStep.Sequence(steps), copies));
@@ -289,7 +289,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
         if (!reserve(256L + 96L * (model.stock.size() + held.size()))) return null;
         Map<K, BigInteger> result = new LinkedHashMap<>(PlanningInventory.exactAmounts(model.stock));
         for (var e : held.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (e.getValue().signum() < 0) return null;
             result.put(e.getKey(), e.getValue());
         }

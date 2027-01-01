@@ -83,7 +83,7 @@ final class CountPackingLpSearch implements AutoCloseable {
         int branch = -1; double nearest = 1;
         long mask = frame.ones;
         for (int i = 0; i < n; i++) {
-            budget.check(); double value = frame.point[i];
+            budget.charge(1); double value = frame.point[i];
             if (!Double.isFinite(value)) { refusals++; depth--; return false; }
             if ((frame.fixed & (1L << i)) != 0) continue;
             if (value >= 0.5) mask |= 1L << i;

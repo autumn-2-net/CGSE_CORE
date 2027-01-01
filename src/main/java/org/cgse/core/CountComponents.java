@@ -59,7 +59,7 @@ final class CountComponents implements CountCursor.Learning {
     }
 
     private boolean advance() {
-        if (local == null) budget.check();
+        if (local == null) budget.charge(1);
         else budget.relay();
         if (!prepared) {
             prepared = true;
@@ -104,7 +104,7 @@ final class CountComponents implements CountCursor.Learning {
                 // Identical columns often leave a single interval. Its
                 // exact intersection needs no second compilation.
                 for (var row : component.rows) {
-                    budget.check();
+                    budget.charge(1);
                     intersect(row, component.lower, component.upper);
                 }
                 if (component.upper[0] != null && component.lower[0].compareTo(component.upper[0]) > 0) fail();
@@ -129,7 +129,7 @@ final class CountComponents implements CountCursor.Learning {
         for (int group = 0; group < groups.size(); group++) {
             BigInteger left = totals[group];
             for (int id : groups.get(group)) {
-                budget.check();
+                budget.charge(1);
                 BigInteger part = widths[id] == null ? left : left.min(widths[id]);
                 lifted[id] = lifted[id].add(part);
                 left = left.subtract(part);
@@ -152,7 +152,7 @@ final class CountComponents implements CountCursor.Learning {
         for (int i = 0; i < scaleOrigin.length; i++) {
             BigInteger origin = BigInteger.ZERO;
             for (int id : groups.get(component.variables[i])) {
-                budget.check();
+                budget.charge(1);
                 origin = origin.add(lower[id]);
             }
             scaleOrigin[i] = origin;
@@ -162,7 +162,7 @@ final class CountComponents implements CountCursor.Learning {
         for (var row : component.rows) {
             BigInteger bound = row.upper();
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 bound = bound.add(term.getValue().multiply(scaleOrigin[term.getKey()]));
             }
             rows.add(new ExactLinearProgram.Constraint(row.terms(), bound));
@@ -207,12 +207,12 @@ final class CountComponents implements CountCursor.Learning {
         // Absorb unary rows before comparing columns: bounds are private to
         // each variable, whereas every other distinguishing row is retained.
         for (var row : original) if (row.terms().size() == 1) {
-            budget.check();
+            budget.charge(1);
             intersect(row, lower, upper);
         }
         widths = new BigInteger[lower.length];
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (upper[i] != null) {
                 widths[i] = upper[i].subtract(lower[i]);
                 if (widths[i].signum() < 0) {
@@ -226,7 +226,7 @@ final class CountComponents implements CountCursor.Learning {
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
             BigInteger bound = row.upper(), minimum = BigInteger.ZERO, maximum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = term.getKey();
                 BigInteger coefficient = term.getValue();
                 bound = bound.subtract(coefficient.multiply(lower[id]));
@@ -245,7 +245,7 @@ final class CountComponents implements CountCursor.Learning {
         var columns = new ArrayList<Map<Integer, BigInteger>>();
         for (int i = 0; i < lower.length; i++) columns.add(new LinkedHashMap<>());
         for (int r = 0; r < rows.size(); r++) for (var term : rows.get(r).terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             columns.get(term.getKey()).put(r, term.getValue());
         }
         Map<ExactLinearProgram.RowKey, Integer> identical = new LinkedHashMap<>();
@@ -253,7 +253,7 @@ final class CountComponents implements CountCursor.Learning {
         Arrays.fill(groupIds, -1);
         int live = 0;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (columns.get(i).isEmpty()) continue;
             live++;
             var key = new ExactLinearProgram.RowKey(columns.get(i));
@@ -270,7 +270,7 @@ final class CountComponents implements CountCursor.Learning {
         for (int g = 0; g < groups.size(); g++) {
             high[g] = BigInteger.ZERO;
             for (int id : groups.get(g)) {
-                budget.check();
+                budget.charge(1);
                 if (widths[id] == null) {
                     high[g] = null;
                     break;
@@ -284,7 +284,7 @@ final class CountComponents implements CountCursor.Learning {
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
             int first = -1;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int g = groupIds[term.getKey()];
                 // Equal columns multiply their SUM, not sum * group size.
                 terms.put(g, term.getValue());
@@ -308,7 +308,7 @@ final class CountComponents implements CountCursor.Learning {
         int[] ids = new int[parent.length];
         for (var part : parts.values()) for (int i = 0; i < part.size(); i++) ids[part.get(i)] = i;
         for (var row : aggregated) {
-            budget.check();
+            budget.charge(1);
             int first = row.terms().keySet().iterator().next();
             var local = blocks.computeIfAbsent(IndexForest.root(parent, first), k -> new ArrayList<>());
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
@@ -351,7 +351,7 @@ final class CountComponents implements CountCursor.Learning {
         for (var row : original) {
             BigInteger sum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 sum = sum.add(term.getValue().multiply(values[term.getKey()]));
             }
             if (sum.compareTo(row.upper()) > 0) return false;

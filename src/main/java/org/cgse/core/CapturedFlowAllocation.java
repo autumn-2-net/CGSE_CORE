@@ -131,7 +131,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         try {
             if (!reserve(1024)) { done = true; return; }
             require(target);
-            for (K key : seeds.keySet()) { budget.compilationCheck(); require(key); }
+            for (K key : seeds.keySet()) { budget.compilationCharge(1); require(key); }
         } catch (RuntimeException | Error failure) { close(); throw failure; }
     }
 
@@ -317,21 +317,21 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             // A co-producer can feed a net-balanced loop too many times
             // and leave the only payable inputs out of the marginals.
             for (var pattern : patterns) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (counts[pattern.variable].compareTo(BigInteger.ONE) > 0) branch(pattern.variable, queued);
             }
             for (var pattern : patterns) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (counts[pattern.variable].signum() == 0) continue;
                 for (var choices : pattern.slots) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (choices.size() > 1) for (int id : choices.values()) branch(id, queued);
                 }
             }
             for (var pattern : patterns) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 for (var product : entries.get(pattern.entry).recipe().outputs()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (producers.getOrDefault(product.what(), List.of()).size() > 1) branch(pattern.variable, queued);
                 }
             }
@@ -342,11 +342,11 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private boolean feedback() {
         long bytes = 2048L + 160L * variables + 448L * resources.size();
         for (var pattern : patterns) {
-            budget.check();
+            budget.charge(1);
             if (counts[pattern.variable].signum() == 0) continue;
             bytes += 768L + 768L * pattern.slots.size();
             for (int i = 0; i < pattern.slots.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 if (!pattern.groups.containsKey(i)) {
                     int edges = pattern.slots.get(i).size();
                     bytes += 320L * edges;
@@ -354,13 +354,13 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                 }
             }
         }
-        for (var row : resources.values()) { budget.check(); bytes += 192L * row.size(); }
+        for (var row : resources.values()) { budget.charge(1); bytes += 192L * row.size(); }
         if (!budget.tryReserve(bytes)) return false;
         try {
             var pass = new CapturedStartupFeedback<>(stock, external, counts, resources, budget);
             if (supplying) pass.funded(supplies, gaps);
             for (var pattern : patterns) {
-                budget.check();
+                budget.charge(1);
                 if (counts[pattern.variable].signum() > 0)
                     pass.add(pattern.variable, entries.get(pattern.entry).recipe(), pattern.slots, pattern.groups.keySet());
             }
@@ -411,17 +411,17 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private boolean inverted(Map<K, Integer> layers) {
         if (layers.isEmpty()) return false;
         for (var pattern : patterns) {
-            budget.check();
+            budget.charge(1);
             if (counts[pattern.variable].compareTo(BigInteger.ONE) <= 0) continue;
             var inputs = entries.get(pattern.entry).recipe().inputs();
             int flexible = 0;
             boolean changed = false;
             for (int i = 0; i < inputs.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 if (pattern.groups.containsKey(i)) continue;
                 int previous = 0, positive = 0;
                 for (var edge : pattern.slots.get(i).entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (counts[edge.getValue()].signum() == 0) continue;
                     var key = inputs.get(i).candidates().get(edge.getKey()).stack().what();
                     int level = layers.getOrDefault(key, 0);
@@ -446,7 +446,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         var candidate = Arrays.copyOf(counts, variables);
         if (!pass.rematch(candidate) && pass.increases.isEmpty()) return false;
         for (var term : pass.increases.entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             candidate[id] = candidate[id].max(term.getValue());
         }
@@ -456,7 +456,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         for (var row : pass.rows) {
             var amount = row.upper();
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (term.getKey() != next)
                     amount = amount.subtract(candidate[term.getKey()].multiply(term.getValue()));
             }
@@ -464,10 +464,10 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             next++;
         }
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             var slack = row.upper();
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 slack = slack.subtract(candidate[term.getKey()].multiply(term.getValue()));
             }
             if (slack.signum() < 0) return false;
@@ -489,7 +489,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     }
 
     private void branch(int id, boolean[] queued) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (counts[id].signum() > 0 && !queued[id]) {
             queued[id] = true;
             // Removing a selected dependency can admit a DAG. Merely
@@ -572,7 +572,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         restoring = pairChoices = 0;
         sourcePairing = false;
         for (var group : terminalGroups.values()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             group.cursor = null; group.left = BigInteger.ZERO;
         }
         done = false;
@@ -643,7 +643,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                     int before = 0, after = 0;
                     boolean improved = false;
                     for (int id : supplies.values()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (provisional[id].signum() > 0) before++;
                         if (counts[id].signum() > 0) after++;
                         improved |= counts[id].compareTo(provisional[id]) < 0;
@@ -665,7 +665,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             }
             prepareRestore();
         } else if (!built) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             build();
         } else {
             if (!poolsChecked) {
@@ -696,17 +696,17 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             Arrays.fill(low, BigInteger.ZERO);
             if (pooledModel && support != null && !supplying) {
                 for (var pattern : patterns) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (support.requiredFor(pattern.entry, target)) low[pattern.variable] = BigInteger.ONE;
                 }
             }
             if (restricted != null) high[restricted.column()] = restricted.upper();
             if (retryPreviousBill) for (var supply : supplies.entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 high[supply.getValue()] = gaps.getOrDefault(supply.getKey(), BigInteger.ZERO);
             }
             if (provisional != null) for (int id : supplies.values()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 high[id] = provisional[id];
             }
             budget.note("candidate_flow", "patterns=" + patterns.size() + "; variables=" + variables + "; rows=" + rows.size());
@@ -741,11 +741,11 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             if (groupRows.hasNext()) {
                 var group = groupRows.next();
                 for (int id : group.choices.values()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     group.balance.put(id, BigInteger.ONE);
                 }
                 addRow(group.balance, BigInteger.ZERO);
-                group.balance.replaceAll((id, value) -> { budget.compilationCheck(); return value.negate(); });
+                group.balance.replaceAll((id, value) -> { budget.compilationCharge(1); return value.negate(); });
                 addRow(group.balance, BigInteger.ZERO);
             } else {
                 budget.note("terminal_slots", "fixed=" + folded + "; pooled=" + pooled + "; groups=" + terminalGroups.size());
@@ -775,7 +775,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         } else if (entry < 0) {
             if (pending.isEmpty()) {
                 resource(target);
-                for (K key : seeds.keySet()) { budget.compilationCheck(); resource(key); }
+                for (K key : seeds.keySet()) { budget.compilationCharge(1); resource(key); }
             if (separated != null && !separated.prepare()) { done = true; return; }
                 resourceRows = resources.entrySet().iterator();
                 groupRows = terminalGroups.values().iterator();
@@ -788,7 +788,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                     physicalOutputs = new HashSet<>();
                     filtered = new boolean[recipe.inputs().size()];
                     for (var out : recipe.outputs()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (out.amount() > 0) physicalOutputs.add(out.what());
                     }
                 }
@@ -824,7 +824,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                         support = new CapturedFlowSupport<>(entries, producers, stock, external, budget, mode == GraphMode.FULL);
                         support.advances(advance.keySet());
                         support.root(target);
-                        for (K key : seeds.keySet()) { budget.compilationCheck(); support.root(key); }
+                        for (K key : seeds.keySet()) { budget.compilationCharge(1); support.root(key); }
                     }
                 } else { slot++; candidate = 0; }
             } else {
@@ -842,7 +842,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             } else {
                 if (mode != GraphMode.ACYCLIC && building.fixed != null) {
                     for (var fixed : building.fixed.entrySet()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         var key = fixed.getKey();
                         var available = present(key);
                         if (available.compareTo(fixed.getValue()) < 0 &&
@@ -924,10 +924,10 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             require(key);
         } else {
             var terms = new LinkedHashMap<Integer, BigInteger>();
-            for (int u : building.slots.get(slot).values()) { budget.compilationCheck(); terms.put(u, BigInteger.ONE); }
+            for (int u : building.slots.get(slot).values()) { budget.compilationCharge(1); terms.put(u, BigInteger.ONE); }
             terms.put(building.variable, BigInteger.valueOf(mixed ? input.multiplier() : 1).negate());
             addRow(terms, BigInteger.ZERO);
-            terms.replaceAll((id, value) -> { budget.compilationCheck(); return value.negate(); });
+            terms.replaceAll((id, value) -> { budget.compilationCharge(1); return value.negate(); });
             addRow(terms, BigInteger.ZERO);
             slot++; candidate = 0;
         }
@@ -942,7 +942,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         int only = -1, viable = 0;
         boolean terminal = true;
         for (int i = 0; i < input.candidates().size(); i++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var option = input.candidates().get(i);
             K key = option.stack().what();
             if (option.family() != null || option.stack().amount() <= 0 ||
@@ -982,7 +982,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             group = new Group();
             terminalGroups.put(key, group);
             for (int i = 0; i < input.candidates().size(); i++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var value = input.candidates().get(i).stack();
                 if (!supplying && !external.contains(value.what()) && stock.getOrDefault(value.what(), 0L) <= 0) continue;
                 int id = variable();
@@ -1013,7 +1013,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         memory += bytes;
         var gains = new LinkedHashMap<Integer, BigInteger>();
         for (var term : terms.entrySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (term.getKey() != use.variable() && term.getValue().signum() < 0)
                 gains.put(term.getKey(), term.getValue().negate());
         }
@@ -1042,7 +1042,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private boolean distribute(Group group, BigInteger need, Map<Integer, BigInteger> values) {
         if (group.cursor == null) group.cursor = group.choices.entrySet().iterator();
         while (need.signum() > 0) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (group.left.signum() == 0) {
                 if (!group.cursor.hasNext()) return false;
                 var next = group.cursor.next();
@@ -1063,11 +1063,11 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     }
 
     private void require(K key) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (requested.contains(key) || done || !reserve(112)) return;
         requested.add(key);
         for (int provider : producers.getOrDefault(key, List.of())) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (seen.contains(provider) || support != null && !support.supportsEntry(provider)) continue;
             if (!reserve(96)) { done = true; return; }
             seen.add(provider); pending.addLast(provider);
@@ -1084,7 +1084,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     }
 
     private void term(K key, int id, BigInteger amount) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         var terms = resource(key);
         if (terms == null || !reserve(112)) return;
         terms.merge(id, amount, BigInteger::add);
@@ -1102,13 +1102,13 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             retryPreviousBill = false;
             gaps.clear();
             for (var supply : supplies.entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 // A relaxation may leave unused credit. Only a raw key with
                 // no producer is admitted, so its aggregate debit is exact.
                 var key = supply.getKey();
                 BigInteger gap = available(key).negate();
                 for (var term : resources.get(key).entrySet()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (!term.getKey().equals(supply.getValue()))
                         gap = gap.add(term.getValue().multiply(counts[term.getKey()]));
                 }
@@ -1129,7 +1129,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             earlierCredit = new LinkedHashMap<>();
         } else earlierCredit.clear();
         for (var e : supplies.entrySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             BigInteger value = provisional[e.getValue()];
             if (value.signum() > 0) earlierCredit.put(e.getKey(), value);
         }
@@ -1169,7 +1169,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
 
         boolean step() {
             for (int i = 0; i < 64; i++) {
-                budget.check();
+                budget.charge(1);
                 if (cursor < variables) {
                     // Supply variables occupy the whole suffix (see lowFirstRange).
                     if (counts[cursor++].signum() > 0) active++;
@@ -1209,7 +1209,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     }
 
     private void restore() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (recovery != null) {
             if (!recovery.step()) return;
             var ordinals = recovery.results();
@@ -1217,7 +1217,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             variantBytes += 128L * ordinals.size();
             var batches = recovery.batches();
             for (var ordinal : ordinals) {
-                budget.compilationCheck(); results.add(new Variant(patterns.get(restoring).entry, ordinal, batches.get(ordinal)));
+                budget.compilationCharge(1); results.add(new Variant(patterns.get(restoring).entry, ordinal, batches.get(ordinal)));
             }
             recovery.close(); recovery = null; domain.close(); domain = null; restoring++;
         } else if (restoring < patterns.size()) {
@@ -1225,12 +1225,12 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             BigInteger firings = counts[pattern.variable];
             if (firings.signum() == 0) { restoring++; return; }
             long scratch = 256L * pattern.slots.size();
-            for (var slot : pattern.slots) { budget.compilationCheck(); scratch += 128L * slot.size(); }
+            for (var slot : pattern.slots) { budget.compilationCharge(1); scratch += 128L * slot.size(); }
             if (!reserve(scratch)) return;
             try {
                 var allocation = new ArrayList<Map<Integer, BigInteger>>();
                 for (var slot : pattern.slots) {
-                    budget.compilationCheck(); var values = new LinkedHashMap<Integer, BigInteger>();
+                    budget.compilationCharge(1); var values = new LinkedHashMap<Integer, BigInteger>();
                     int at = allocation.size();
                     var recipe = entries.get(pattern.entry).recipe();
                     var input = recipe.inputs().get(at);
@@ -1253,7 +1253,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                         continue;
                     }
                     for (var choice : slot.entrySet()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (counts[choice.getValue()].signum() > 0) values.put(choice.getKey(), counts[choice.getValue()]);
                     }
                     allocation.add(values);

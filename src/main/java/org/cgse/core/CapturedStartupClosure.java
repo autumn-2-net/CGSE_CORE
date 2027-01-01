@@ -146,11 +146,11 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             var recipe = fixed.get(cursor);
             gross = recipe.inputs();
             for (var out : recipe.executionOutputs().entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 net.put(out.getKey(), BigInteger.valueOf(out.getValue()));
             }
             for (var input : recipe.inputs().entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 K key = input.getKey();
                 index(consumers, key);
                 var out = recipe.outputs().get(key);
@@ -176,7 +176,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             budget.reserve(scratch);
             try {
                 for (var out : recipe.outputs()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     net.merge(out.what(), BigInteger.valueOf(out.amount()), BigInteger::add);
                 }
                 var returns = new HashSet<K>();
@@ -188,7 +188,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                     long minimum = Long.MAX_VALUE;
                     returns.clear();
                     for (var option : slot.candidates()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         var stack = option.stack();
                         K key = stack.what();
                         index(consumers, key);
@@ -215,11 +215,11 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                         }
                     }
                     if (common != null) net.merge(common, copies.multiply(BigInteger.valueOf(-minimum)), BigInteger::add);
-                    for (K returned : returns) { budget.compilationCheck(); net.merge(returned, copies, BigInteger::add); }
+                    for (K returned : returns) { budget.compilationCharge(1); net.merge(returned, copies, BigInteger::add); }
                 }
                 reserve(160L + 192L * first.size());
                 for (var out : recipe.outputs()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (net.get(out.what()).signum() <= 0) noteReturn(out.what());
                 }
             } finally {
@@ -230,7 +230,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
         BigInteger units = BigInteger.ZERO;
         K product = null;
         for (var out : net.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (out.getValue().signum() > 0) {
                 index(producers, out.getKey());
                 product = units.signum() == 0 ? out.getKey() : null;
@@ -283,14 +283,14 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             }
             var sum = BigInteger.ZERO;
             for (var item : rate.net.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (item.getValue().signum() > 0 && useful.contains(item.getKey())) sum = sum.add(item.getValue());
             }
             return sum;
         }
 
         private void require(K form) {
-            budget.check();
+            budget.charge(1);
             if (useful.add(form)) {
                 budget.reserve(64);
                 bytes += 64;
@@ -301,7 +301,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             if (source < fixed.size()) return BigInteger.valueOf(fixed.get(source).outputs().getOrDefault(key, 0L));
             var sum = BigInteger.ZERO;
             for (var out : choices.get(source - fixed.size()).outputs()) {
-                budget.check();
+                budget.charge(1);
                 if (out.what().equals(key)) sum = sum.add(BigInteger.valueOf(out.amount()));
             }
             return sum;
@@ -313,7 +313,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             var price = prices.get(form);
             if (price != null) return price;
             for (int source : producers.get(form)) {
-                budget.check();
+                budget.charge(1);
                 var rate = rates.get(source);
                 var balance = rate.net.get(key);
                 if (balance == null || balance.signum() >= 0) {
@@ -339,7 +339,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             var forms = ExactRational.ZERO;
             if (source < fixed.size()) {
                 for (var input : fixed.get(source).inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var cost = price(input.getKey()).multiply(ExactRational.of(BigInteger.valueOf(input.getValue())));
                     total = total.add(cost);
                     if (!input.getKey().equals(key)) forms = forms.add(cost);
@@ -349,7 +349,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                     ExactRational minimum = null;
                     boolean canUseRoot = false;
                     for (var option : slot.candidates()) {
-                        budget.check();
+                        budget.charge(1);
                         var part = option.stack();
                         canUseRoot |= part.what().equals(key);
                         var amount = price(part.what()).multiply(ExactRational.of(BigInteger.valueOf(part.amount())));
@@ -371,7 +371,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             // A co-product of this root source has a producer with no
             // root debit (this one), so its price is zero by definition.
             for (var net : ratesHere.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K product = net.getKey();
                 indirect |= !product.equals(key) && producers.containsKey(product) && !external.contains(product)
                         && rates.get(source).launch(product).signum() > 0;
@@ -420,7 +420,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
 
     private boolean payable(GraphRecipe<K> recipe) {
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var have = capacity(input.getKey());
             if (have != null && have.compareTo(BigInteger.valueOf(input.getValue())) < 0) return false;
         }
@@ -429,7 +429,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
 
     private void enable(GraphRecipe<K> recipe) {
         for (var out : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = out.getKey();
             if (out.getValue() > recipe.inputs().getOrDefault(key, 0L) && unlimited.add(key) && consumers.containsKey(key))
                 supplied.addLast(key);
@@ -450,13 +450,13 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             if (index < fixed.size()) {
                 var inputs = fixed.get(index).inputs();
                 if (have.compareTo(BigInteger.valueOf(inputs.getOrDefault(key, 0L))) < 0) return true;
-                for (K input : inputs.keySet()) { budget.check(); enqueue(input); }
+                for (K input : inputs.keySet()) { budget.charge(1); enqueue(input); }
             } else {
                 BigInteger needed = BigInteger.ZERO;
                 for (var slot : choices.get(index - fixed.size()).inputs()) {
                     long max = 0;
                     for (var option : slot.candidates()) {
-                        budget.check();
+                        budget.charge(1);
                         var stack = option.stack();
                         enqueue(stack.what());
                         if (key.equals(stack.what())) max = Math.max(max, stack.amount());

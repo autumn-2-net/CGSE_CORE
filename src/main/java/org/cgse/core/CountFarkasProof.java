@@ -60,7 +60,7 @@ final class CountFarkasProof implements AutoCloseable {
         }
         for (int i = 0; i < 64 && index < rows.size(); i++) {
             if (i > 0 && budget.yieldRequested()) return false;
-            budget.check();
+            budget.charge(1);
             var row = rows.get(index);
             if (phase == Phase.SCALE) {
                 if (entries == null) {

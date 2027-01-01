@@ -92,7 +92,7 @@ public final class PlanningMigrationTest {
                 throw new AssertionError("a slice rounded fractional work or charged unrelated service");
             try (var turn = m.enter(b)) {
                 other.submit(() -> b.charge(100)).get(30, TimeUnit.SECONDS);
-                b.check();
+                b.charge(1);
                 if (turn.search() != 2 || turn.work() != 3)
                     throw new AssertionError("concurrent sibling counted as local service");
             }

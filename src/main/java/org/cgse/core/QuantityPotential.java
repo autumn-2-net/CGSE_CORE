@@ -78,7 +78,7 @@ final class QuantityPotential<K> implements AutoCloseable {
             // Resuming the forced-support walk or LP continues a paid
             // operation. The LP visit may use only cache service.
             if (continuing || original != null || phase == 2 || phase == 0 && forced != null) budget.checkpoint();
-            else budget.check();
+            else budget.charge(1);
             continuing = false;
             return advance();
         } catch (ExactRational.PrecisionLimit limit) {
@@ -98,7 +98,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         if (phase == 0 && forced == null) {
             if (full == null) {
                 while (measured < model.constraints.size()) {
-                    budget.check();
+                    budget.charge(1);
                     terms += model.constraints.get(measured++).terms().size();
                     if (budget.yieldRequested()) return suspend();
                 }
@@ -111,18 +111,18 @@ final class QuantityPotential<K> implements AutoCloseable {
                 objective = new BigInteger[model.constraints.size()];
             }
             while (full.size() < model.recipes.size()) {
-                budget.check();
+                budget.charge(1);
                 full.add(new LinkedHashMap<>());
                 if (budget.yieldRequested()) return suspend();
             }
             while (index < model.constraints.size()) {
                 if (arc == null) {
-                    budget.check();
+                    budget.charge(1);
                     objective[index] = PlanningInventory.exactAmount(model.stock, model.rowKeys.get(index)).negate();
                     arc = model.constraints.get(index).terms().entrySet().iterator();
                 }
                 while (arc.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var term = arc.next();
                     if (term.getValue().signum() != 0) full.get(term.getKey()).put(index, term.getValue().negate());
                     if (budget.yieldRequested()) return suspend();
@@ -150,7 +150,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                 if (arc == null) arc = model.constraints.get(forced[index]).terms().entrySet().iterator();
                 while (debit != null || arc.hasNext()) {
                     if (debit == null) {
-                        budget.check();
+                        budget.charge(1);
                         var edge = arc.next();
                         int recipe = edge.getKey();
                         if (edge.getValue().signum() < 0 && !expanded.get(recipe)) {
@@ -162,7 +162,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                         if (debit == null) continue;
                     }
                     while (debit.hasNext()) {
-                        budget.check();
+                        budget.charge(1);
                         var term = debit.next();
                         if (term.getValue().signum() < 0) {
                             if (singleInput >= 0) { singleInput = -2; break; }
@@ -207,7 +207,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                 if (budget.yieldRequested()) return suspend();
             }
             while (supportCursor >= 0) {
-                budget.check();
+                budget.charge(1);
                 int col = index++;
                 support[col] = supportCursor;
                 inverse[supportCursor] = col;
@@ -218,12 +218,12 @@ final class QuantityPotential<K> implements AutoCloseable {
             }
             while (index < full.size()) {
                 if (arc == null) {
-                    budget.check();
+                    budget.charge(1);
                     row = new LinkedHashMap<>();
                     arc = full.get(index).entrySet().iterator();
                 }
                 while (arc.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var term = arc.next();
                     int col = inverse[term.getKey()];
                     if (col >= 0) row.put(col, term.getValue());
@@ -329,7 +329,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         private int source, variable, added;
         private double weight;
         private final PriorityQueue<Integer> improving = new PriorityQueue<>((a, b) -> {
-            budget.check();
+            budget.charge(1);
             int compared = Double.compare(prices[a], prices[b]);
             return compared != 0 ? compared : Integer.compare(a, b);
         });
@@ -337,7 +337,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         boolean step() {
             while (source < rowIds.size()) {
                 if (arc == null) {
-                    budget.check();
+                    budget.charge(1);
                     weight = candidate.dual()[source];
                     if (!Double.isFinite(weight) || weight < -1e-8) return true;
                     if (weight <= 0) {
@@ -348,7 +348,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                     arc = full.get(rowIds.get(source)).entrySet().iterator();
                 }
                 while (arc.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var term = arc.next();
                     prices[term.getKey()] += weight * term.getValue().doubleValue();
                     if (budget.yieldRequested()) return false;
@@ -357,7 +357,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                 source++;
             }
             while (variable < prices.length) {
-                budget.check();
+                budget.charge(1);
                 int i = variable++;
                 if (!candidate.phaseOneInfeasible()) prices[i] -= objective[i].doubleValue();
                 if (!selected.get(i) && Double.isFinite(prices[i]) && prices[i] < -1e-10) improving.add(i);
@@ -383,7 +383,7 @@ final class QuantityPotential<K> implements AutoCloseable {
 
         boolean step() {
             while (column < columns.length) {
-                budget.check();
+                budget.charge(1);
                 int i = column++;
                 double value = candidate.point()[i];
                 if (!Double.isFinite(value) || value < -1e-8 || value >= 0x1p63) return true;
@@ -409,7 +409,7 @@ final class QuantityPotential<K> implements AutoCloseable {
                 entries = fractions.entrySet().iterator();
             }
             while (entries.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var entry = entries.next();
                 var fraction = entry.getValue();
                 if (denominator.bitLength() > Long.SIZE) budget.charge((denominator.bitLength() - 1L) / Long.SIZE);
@@ -420,7 +420,7 @@ final class QuantityPotential<K> implements AutoCloseable {
             }
             if (normalizing == null) normalizing = result.entrySet().iterator();
             while (gcd.signum() > 0 && normalizing.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var entry = normalizing.next();
                 entry.setValue(entry.getValue().divide(gcd));
                 if (budget.yieldRequested()) return false;
@@ -433,7 +433,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         double remainder = value;
         long p0 = 0, p1 = 1, q0 = 1, q1 = 0;
         while (true) {
-            budget.check();
+            budget.charge(1);
             double whole = Math.floor(remainder);
             if (!Double.isFinite(whole) || whole >= 0x1p63) return null;
             long part = (long) whole;

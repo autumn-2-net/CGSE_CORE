@@ -72,7 +72,7 @@ public final class CountTransitTest {
             else while (!((pauses & 1) == 0
                     ? executor.submit(() -> CountFrontierChecks.visit(b, 1, worker::step)).get()
                     : CountFrontierChecks.visit(b, 1, worker::step))) {
-                b.check();
+                b.charge(1);
                 require(++pauses <= b.searchWork() && worker.counts() == null);
             }
             require(worker.work() + pauses == b.searchWork());

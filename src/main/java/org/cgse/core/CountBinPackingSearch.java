@@ -306,7 +306,7 @@ final class CountBinPackingSearch implements CountCursor.Proving {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

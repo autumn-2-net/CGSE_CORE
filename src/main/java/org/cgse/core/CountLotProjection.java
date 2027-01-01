@@ -121,7 +121,8 @@ final class CountLotProjection<K> implements AutoCloseable {
 
     boolean step() {
         for (int n = 0; n < 32 && phase != Phase.DONE; n++) {
-            budget.check();
+            if (phase == Phase.INSERT || phase == Phase.BASIS || phase == Phase.SOLVE) budget.checkpoint();
+            else budget.charge(1);
             switch (phase) {
                 case ASSIGN -> assign();
                 case GROUP -> group();
@@ -142,7 +143,7 @@ final class CountLotProjection<K> implements AutoCloseable {
                     if (basis.failed()) inequalities();
                     else { slot = 0; phase = Phase.CHECK; }
                 }
-                case CHECK -> check();
+                case CHECK -> checkSlot();
                 case MIX -> {
                     if (!mix.step()) return false;
                     if (mix.solved()) {
@@ -423,7 +424,7 @@ final class CountLotProjection<K> implements AutoCloseable {
 
     // Recheck both sides, including skipped rows and every supplier. No
     // row may be removed if it also touches an unaccounted firing.
-    private void check() {
+    private void checkSlot() {
         if (slot == active.rows.size()) { slot = 0; phase = Phase.SAVE; return; }
         var m = rows.get(active.rows.get(slot));
         if (terms == null) {
@@ -528,7 +529,7 @@ final class CountLotProjection<K> implements AutoCloseable {
         while (index < projected.size()) {
             var g = projected.get(index);
             if (slot == g.columns.size()) { slot = 0; index++; continue; }
-            budget.check();
+            budget.charge(1);
             var count = point[g.boundary.demand];
             var result = count.subtract(g.prepaid).max(ZERO).multiply(g.regular[slot]);
             if (count.signum() > 0 && g.opening != null) result = result.add(g.opening[slot]);

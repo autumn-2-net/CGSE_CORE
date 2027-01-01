@@ -44,7 +44,7 @@ final class CountOpenings<K> implements AutoCloseable {
     // already classify raw materials, exclusions and positive-gain producers.
     boolean index() {
         do {
-            budget.check();
+            budget.charge(1);
             if (gaps.hasNext()) {
                 K k = gaps.next();
                 if (!order.produces(k)) continue;
@@ -79,7 +79,7 @@ final class CountOpenings<K> implements AutoCloseable {
     // components, rotate the open boundary instead of multiplying choices.
     boolean next(GraphPlan<K> paid) {
         do {
-            budget.check();
+            budget.charge(1);
             if (open == null) {
                 if (at > cyclic.size() + alternatives || !produced) return true;
                 if (paid.missingExact().size() <= 1) at = Math.max(at, cyclic.size());

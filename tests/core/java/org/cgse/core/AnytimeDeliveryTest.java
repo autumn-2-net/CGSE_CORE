@@ -83,7 +83,7 @@ public final class AnytimeDeliveryTest {
                     try {
                         // A competing task consumes the next unit during or
                         // just after registration. Delivery still owes both bindings.
-                        b.compilationCheck();
+                        b.compilationCharge(1);
                         throw new AssertionError(name + " competing task escaped compilation cap");
                     } catch (PlanningBudget.Exhausted exhausted) {
                         stop = exhausted;

@@ -145,7 +145,7 @@ final class SeedSourceIndex<K> implements AutoCloseable {
             if (matching != null) return false;
             begin();
         }
-        budget.check();
+        budget.charge(1);
         if (inputs != null) {
             K input = inputs.next();
             if (transfer(recipe, input) && (!completing || missing.remove(input)) && transfers.add(input)) keep(64);

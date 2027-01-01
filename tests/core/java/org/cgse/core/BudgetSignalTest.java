@@ -47,13 +47,13 @@ public final class BudgetSignalTest {
         b.exhausted(PlanningStatus.Stop.GRAPH_LIMIT, "unrelated observation");
         require(b.workRejected());
         var independent = b.reviewAttempt(() -> false);
-        independent.check();
-        independent.compilationCheck();
+        independent.charge(1);
+        independent.compilationCharge(1);
         require(!independent.workRejected());
         var old = b.nodes();
         stop.set(true);
         try {
-            b.check();
+            b.charge(1);
             throw new AssertionError("cancellation lost");
         } catch (CancellationException expected) {
             require(b.nodes() == old);

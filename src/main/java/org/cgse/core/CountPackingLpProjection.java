@@ -67,7 +67,7 @@ final class CountPackingLpProjection implements AutoCloseable {
             long magnitude = Math.abs(bounds[r]);
             boolean positive = false, negative = false;
             for (long value : rows[r]) {
-                budget.check();
+                budget.charge(1);
                 if (value <= -MAGNITUDE_LIMIT || value >= MAGNITUDE_LIMIT) return null;
                 long absolute = Math.abs(value);
                 if (absolute >= MAGNITUDE_LIMIT - magnitude) return null;
@@ -112,7 +112,7 @@ final class CountPackingLpProjection implements AutoCloseable {
         int at = 0;
         for (int r = 0; r < rows.length; r++) {
             boolean positive = false, negative = false;
-            for (long value : rows[r]) { budget.check(); positive |= value > 0; negative |= value < 0; }
+            for (long value : rows[r]) { budget.charge(1); positive |= value > 0; negative |= value < 0; }
             if (!positive || negative) continue;
             capacity[at] = rows[r]; rhs[at] = bounds[r];
             if (bounds[r] < 0) { empty = true; return; }
@@ -173,12 +173,12 @@ final class CountPackingLpProjection implements AutoCloseable {
             var factors = new double[total];
             Arrays.fill(factors, 1);
             for (int r = 0; r < m; r++) {
-                budget.check();
+                budget.charge(1);
                 factors[n + r] = scales[r] / source.scales()[r];
                 if (!Double.isFinite(factors[n + r]) || factors[n + r] <= 0) return false;
             }
             for (int j = 0; j < total; j++) {
-                budget.check();
+                budget.charge(1);
                 next.basic[j] = basic[j];
                 int from = j < n ? source.free()[j] : width + j - n;
                 double point = source.point()[from] / factors[j];
@@ -193,7 +193,7 @@ final class CountPackingLpProjection implements AutoCloseable {
                 // Exterior substitutions use the actual proposed seed, including
                 // small numerical departures from a nonbasic bound.
                 for (int j = 0; j < width; j++) {
-                    budget.check();
+                    budget.charge(1);
                     if (mapping[j] == 0)
                         point -= source.tableau()[r][j] * ((source.seed()[j] ? 1 : 0) - source.point()[j]);
                 }
@@ -201,7 +201,7 @@ final class CountPackingLpProjection implements AutoCloseable {
                 if (!Double.isFinite(point)) return false;
                 next.point[id] = point;
                 for (int j = 0; j < total; j++) {
-                    budget.check();
+                    budget.charge(1);
                     int column = j < n ? source.free()[j] : width + j - n;
                     // Full and projected slacks may have different row scales.
                     double value = source.tableau()[r][column] * factors[j] / factors[id];

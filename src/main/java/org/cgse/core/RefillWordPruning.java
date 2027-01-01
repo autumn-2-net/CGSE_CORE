@@ -179,7 +179,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
                 return finish();
             }
             do {
-                budget.check();
+                budget.charge(1);
                 if (advance()) return true;
                 if (phase == Phase.ORIGINAL || phase == Phase.SUMMARY || phase == Phase.VERIFY || phase == Phase.BLOCKS || phase == Phase.NORMAL_FORMS || phase == Phase.SPANS) return false;
             } while (budget.continueTurn());

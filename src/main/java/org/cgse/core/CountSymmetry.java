@@ -58,7 +58,7 @@ final class CountSymmetry implements AutoCloseable {
             if (decoded != null) for (var row : rows) {
                 var value = BigInteger.ZERO;
                 for (var e : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     value = value.add(e.getValue().multiply(decoded[e.getKey()]));
                 }
                 if (value.compareTo(row.upper()) > 0) throw new IllegalStateException("Symmetry witness violates original row");
@@ -70,7 +70,7 @@ final class CountSymmetry implements AutoCloseable {
             budget.note("count_symmetry", "generators=" + generators.size() + "; witness=" + (counts != null) + "; proven_infeasible=" + infeasible);
             return true;
         }
-        budget.check();
+        budget.charge(1);
         if (!prepared) {
             refine();
             prepared = true;
@@ -80,7 +80,7 @@ final class CountSymmetry implements AutoCloseable {
             if (automorphism(image)) {
                 var terms = new TreeMap<Integer, BigInteger>();
                 for (int i = 0; i < image.length; i++) {
-                    budget.check();
+                    budget.charge(1);
                     var weight = BigInteger.ONE.shiftLeft(image.length - i - 1);
                     terms.merge(i, weight, BigInteger::add);
                     terms.merge(image[i], weight.negate(), BigInteger::add);
@@ -99,7 +99,7 @@ final class CountSymmetry implements AutoCloseable {
         }
         int source = order[depth];
         while (cursor[depth] < low.length) {
-            budget.check();
+            budget.charge(1);
             int position = cursor[depth]++;
             // Identity first minimizes unrelated motion in a generator.
             int destination = position == 0 ? source : position <= source ? position - 1 : position;
@@ -128,7 +128,7 @@ final class CountSymmetry implements AutoCloseable {
         rowColors = new int[m];
         for (int i = 0; i < n; i++) incident.add(new ArrayList<>());
         for (int r = 0; r < m; r++) for (int i : rows.get(r).terms().keySet()) {
-            budget.check();
+            budget.charge(1);
             incident.get(i).add(r);
         }
         Comparator<Edge> sorted = Comparator.comparingInt(Edge::color).thenComparing(Edge::coefficient);
@@ -138,7 +138,7 @@ final class CountSymmetry implements AutoCloseable {
             for (int r = 0; r < m; r++) {
                 var edges = new ArrayList<Edge>();
                 for (var e : rows.get(r).terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     edges.add(new Edge(colors[e.getKey()], e.getValue()));
                 }
                 edges.sort(sorted);
@@ -150,7 +150,7 @@ final class CountSymmetry implements AutoCloseable {
             for (int i = 0; i < n; i++) {
                 var edges = new ArrayList<Edge>();
                 for (int r : incident.get(i)) {
-                    budget.check();
+                    budget.charge(1);
                     edges.add(new Edge(nextRows[r], rows.get(r).terms().get(i)));
                 }
                 edges.sort(sorted);
@@ -166,7 +166,7 @@ final class CountSymmetry implements AutoCloseable {
 
     private boolean start() {
         while (anchor < low.length) {
-            budget.check();
+            budget.charge(1);
             if (++target >= low.length) {
                 if (!generators.isEmpty()) return false; // Finished this orbit.
                 anchor++;
@@ -196,7 +196,7 @@ final class CountSymmetry implements AutoCloseable {
         for (int i = 0; i < low.length; i++) if (image[i] < 0) {
             int score = 0;
             for (int r : incident.get(i)) for (int j : rows.get(r).terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (image[j] >= 0) score++;
             }
             if (score > bestScore) {
@@ -212,12 +212,12 @@ final class CountSymmetry implements AutoCloseable {
             boolean found = false;
             var row = rows.get(r);
             for (int s : incident.get(image[source])) {
-                budget.check();
+                budget.charge(1);
                 if (rowColors[r] != rowColors[s]) continue;
                 var other = rows.get(s);
                 boolean matches = true;
                 for (var e : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int mapped = image[e.getKey()];
                     if (mapped >= 0 && !e.getValue().equals(other.terms().get(mapped))) {
                         matches = false;
@@ -225,7 +225,7 @@ final class CountSymmetry implements AutoCloseable {
                     }
                 }
                 if (matches) for (var e : other.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int previous = inverse[e.getKey()];
                     if (previous >= 0 && !e.getValue().equals(row.terms().get(previous))) {
                         matches = false;
@@ -247,7 +247,7 @@ final class CountSymmetry implements AutoCloseable {
         for (var row : rows) {
             var mapped = new TreeMap<Integer, BigInteger>();
             for (var e : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 mapped.put(permutation[e.getKey()], e.getValue());
             }
             if (!original.contains(new ExactLinearProgram.Constraint(mapped, row.upper()))) return false;

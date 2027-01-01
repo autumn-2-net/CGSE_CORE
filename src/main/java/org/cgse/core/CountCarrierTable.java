@@ -131,7 +131,7 @@ final class CountCarrierTable implements AutoCloseable {
         switch (stage) {
             case INPUT -> {
                 if (position < n) {
-                    b.check();
+                    b.charge(1);
                     if (lo[position] == null || hi[position] == null) throw new Stop();
                     lower[position] = lo[position].intValueExact();
                     upper[position] = hi[position].intValueExact();
@@ -364,7 +364,7 @@ final class CountCarrierTable implements AutoCloseable {
             for(var t:
 
                       r.terms().entrySet()){
-                          b.check();
+                          b.charge(1);
                           int v = t.getValue().intValueExact();
                           if (v == 0 || t.getKey() < 0 || t.getKey() >= n) throw new Stop();
                           vars[i] = t.getKey();

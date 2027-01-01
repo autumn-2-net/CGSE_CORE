@@ -42,7 +42,7 @@ public final class ActiveAttemptAliasTest {
                     reviewing.complete(slice.budget());
                     return false;
                 }
-                slice.budget().compilationCheck();
+                slice.budget().compilationCharge(1);
                 return true;
             }
             public CompletableFuture<?> waitingFor() { return reviewing.isDone() ? resume : null; }

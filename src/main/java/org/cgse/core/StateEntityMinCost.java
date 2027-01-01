@@ -83,10 +83,10 @@ final class StateEntityMinCost<K> implements AutoCloseable {
         cohortStock = choices == null ? null : new BigInteger[width];
         if (choices != null) {
             for (int s = 0; s < width; s++) {
-                budget.check(); cohortStock[s] = supplies.get(s).count().divide(quantum);
+                budget.charge(1); cohortStock[s] = supplies.get(s).count().divide(quantum);
                 this.remaining[s] = remaining[s].divide(quantum);
             }
-            for (int d = 0; d < choices.length; d++) { budget.check(); this.flow[d * width + choices[d]] = 1; }
+            for (int d = 0; d < choices.length; d++) { budget.charge(1); this.flow[d * width + choices[d]] = 1; }
         }
         flow = this.flow;
         prices = new BigInteger[flow.length]; distance = new BigInteger[reservoir + 1];
@@ -94,9 +94,9 @@ final class StateEntityMinCost<K> implements AutoCloseable {
         var ranks = new int[flow.length]; var losses = new long[flow.length];
         BigInteger total = BigInteger.ZERO; long maxLoss = 0; boolean penalized = false;
         for (int d = 0; d < demands.size(); d++) {
-            budget.check(); var demand = demands.get(d); total = total.add(BigInteger.valueOf(amount(d)));
+            budget.charge(1); var demand = demands.get(d); total = total.add(BigInteger.valueOf(amount(d)));
             for (int s = 0; s < width; s++) {
-                budget.check(); int edge = d * width + s; if (!allowed[edge]) continue;
+                budget.charge(1); int edge = d * width + s; if (!allowed[edge]) continue;
                 K state = supplies.get(s).state();
                 ranks[edge] = preference == null ? 0 : preference.applyAsInt(demand, state);
                 losses[edge] = cost == null ? 0 : cost.applyAsLong(demand, state);
@@ -109,7 +109,7 @@ final class StateEntityMinCost<K> implements AutoCloseable {
         if (!penalized) throw new Stop();
         BigInteger scale = total.multiply(BigInteger.valueOf(maxLoss)).add(BigInteger.ONE);
         for (int edge = 0; edge < flow.length; edge++) {
-            budget.check(); if (allowed[edge]) prices[edge] = scale.multiply(BigInteger.valueOf(ranks[edge])).add(BigInteger.valueOf(losses[edge]));
+            budget.charge(1); if (allowed[edge]) prices[edge] = scale.multiply(BigInteger.valueOf(ranks[edge])).add(BigInteger.valueOf(losses[edge]));
         }
     }
 
@@ -123,7 +123,7 @@ final class StateEntityMinCost<K> implements AutoCloseable {
             while (row < demands.size()) {
                 int d = row++;
                 for (int s = 0; s < width; s++) {
-                    budget.check(); int edge = d * width + s, node = demands.size() + s;
+                    budget.charge(1); int edge = d * width + s, node = demands.size() + s;
                     if (!allowed[edge]) continue;
                     if (flow[edge] < amount(d) && relax(d, node, prices[edge])) changed = node;
                     if (flow[edge] > 0 && relax(node, d, prices[edge].negate())) changed = d;
@@ -131,7 +131,7 @@ final class StateEntityMinCost<K> implements AutoCloseable {
                 if (budget.yieldRequested()) return false;
             }
             for (int s = 0; s < width; s++) {
-                budget.check(); int node = demands.size() + s;
+                budget.charge(1); int node = demands.size() + s;
                 if (remaining[s].signum() > 0 && relax(node, reservoir, BigInteger.ZERO)) changed = reservoir;
                 if (remaining[s].compareTo(stock(s)) < 0 && relax(reservoir, node, BigInteger.ZERO)) changed = node;
             }
@@ -143,12 +143,12 @@ final class StateEntityMinCost<K> implements AutoCloseable {
             row = 0;
             round++;
             for (int i = 0; i < distance.length; i++) {
-                budget.check(); start = parent[start];
+                budget.charge(1); start = parent[start];
                 if (start < 0) return done = round >= distance.length;
             }
             int at = start, size = 0; BigInteger delta = null, price = BigInteger.ZERO;
             do {
-                budget.check(); if (size == cycle.length || parent[at] < 0) throw new Stop();
+                budget.charge(1); if (size == cycle.length || parent[at] < 0) throw new Stop();
                 cycle[size++] = at; int from = parent[at]; BigInteger capacity;
                 if (at == reservoir) capacity = remaining[from - demands.size()];
                 else if (from == reservoir) capacity = stock(at - demands.size()).subtract(remaining[at - demands.size()]);

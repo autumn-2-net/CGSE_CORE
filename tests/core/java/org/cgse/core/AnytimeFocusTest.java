@@ -41,7 +41,7 @@ public final class AnytimeFocusTest {
                 AnytimeQueue.Route route;
                 try (var parent = selected.begin()) {
                     if (selected != family) {
-                        budget.check();
+                        budget.charge(1);
                         continue;
                     }
                     visits++;
@@ -50,7 +50,7 @@ public final class AnytimeFocusTest {
                         try (var relay = wrap ? wrapper.select().begin() : null;
                              var view = views.select().begin()) {
                             view.focus();
-                            budget.check();
+                            budget.charge(1);
                         }
                         continue;
                     }
@@ -60,7 +60,7 @@ public final class AnytimeFocusTest {
                     try (var receipt = route.enter(PlanningBudget.WORK_SCALE);
                          var view = views.select().begin()) {
                         view.focus();
-                        budget.check();
+                        budget.charge(1);
                     }
                 }).get();
             }
@@ -122,12 +122,12 @@ public final class AnytimeFocusTest {
         for (int i = 0; i < 3000; i++) {
             var selected = root.select();
             try (var parent = selected.begin()) {
-                if (selected != group) budget.check();
+                if (selected != group) budget.charge(1);
                 else try (var child = views.select().begin()) {
                     long weight = i < 1500 ? 32 : 17 + (visits & 1);
                     parent.focus(weight);
                     child.focus(weight);
-                    budget.check();
+                    budget.charge(1);
                     visits++;
                     expected += 1.0 / weight;
                 }
@@ -164,7 +164,7 @@ public final class AnytimeFocusTest {
                 root.select().release();
                 peer.ready(true);
                 Runnable work = () -> {
-                    try (var loan = route.enter(PlanningBudget.WORK_SCALE)) { budget.check(); }
+                    try (var loan = route.enter(PlanningBudget.WORK_SCALE)) { budget.charge(1); }
                 };
                 var a = workers.submit(work);
                 var b = workers.submit(work);

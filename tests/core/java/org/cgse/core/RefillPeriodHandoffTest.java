@@ -68,7 +68,7 @@ public final class RefillPeriodHandoffTest {
                         }
                         default -> throw new AssertionError(limit);
                     }
-                    budget.check();
+                    budget.charge(1);
                     throw new AssertionError("Expected " + limit);
                 } catch (PlanningBudget.Exhausted stop) {
                     require(stop.limit() == limit, stop);

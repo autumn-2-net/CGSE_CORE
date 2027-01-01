@@ -45,7 +45,7 @@ public final class TaskGroupWorkspaceTest {
                 if (!budget.tryReserveSpare(512)) return cursor.awaitSpace(512);
                 try {
                     if (releases.get() != messages) throw new AssertionError("Early workspace reuse");
-                    budget.check();
+                    budget.charge(1);
                     return TaskState.FINISHED;
                 } finally { budget.release(512); }
             };
@@ -86,7 +86,7 @@ public final class TaskGroupWorkspaceTest {
                 if (cursor.poll(latest).value() == 1) return cursor.retry(latest, 512);
                 if (releases.get() != 2 || !budget.tryReserveSpare(512))
                     throw new AssertionError("Did not release superseded input");
-                try { budget.check(); }
+                try { budget.charge(1); }
                 finally { budget.release(512); }
                 return TaskState.FINISHED;
             }).reads(latest);

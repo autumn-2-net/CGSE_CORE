@@ -71,7 +71,7 @@ final class InputLotCover<K> implements AutoCloseable {
     private Lot lot(int i) { return lots.get(group.slots.get(i)); }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         switch (stage) {
             case GROUP -> {
                 if (inputs == null) {

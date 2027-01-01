@@ -34,7 +34,7 @@ public final class CountRangeIndexTest {
                 source[91] = source[19].clone();
                 var original = Arrays.stream(source).map(BigInteger[]::clone).toArray(BigInteger[][]::new);
                 var budget = budget();
-                try (var index = CountRangeIndex.create(source.length, dimensions, i -> source[i], budget, budget::check)) {
+                try (var index = CountRangeIndex.create(source.length, dimensions, i -> source[i], budget, () -> budget.charge(1))) {
                     check(index != null, "index declined");
                     source[133][0] = BigInteger.ZERO;
                     source[15] = new BigInteger[dimensions];
@@ -83,7 +83,7 @@ public final class CountRangeIndexTest {
         var table = new BigInteger[n][3];
         for (int i = 0; i < n; i++) table[i] = new BigInteger[]{BigInteger.valueOf(i), BigInteger.valueOf(n - i), BigInteger.valueOf(i % 13)};
         var budget = budget();
-        try (var index = CountRangeIndex.create(n, 3, i -> table[i], budget, budget::check)) {
+        try (var index = CountRangeIndex.create(n, 3, i -> table[i], budget, () -> budget.charge(1))) {
             check(index != null, "correlated table declined");
             while (!index.buildStep()) {}
             for (int i = 0; i < 1000; i++) {
@@ -172,7 +172,7 @@ public final class CountRangeIndexTest {
             source[i] = new BigInteger[]{BigInteger.valueOf(2L * (i % 32)), BigInteger.valueOf(2L * ((i * 13) % 64))};
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 256L << 20, cancelled::get, System::nanoTime);
-        try (var index = CountRangeIndex.create(source.length, 2, i -> source[i], budget, budget::check)) {
+        try (var index = CountRangeIndex.create(source.length, 2, i -> source[i], budget, () -> budget.charge(1))) {
             check(index != null, "refinement control declined");
             while (!index.buildStep()) {}
             long first = Long.MAX_VALUE;
@@ -205,7 +205,7 @@ public final class CountRangeIndexTest {
         for (var row : source) Arrays.fill(row, BigInteger.ZERO);
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 256L << 20, cancelled::get, System::nanoTime);
-        try (var index = CountRangeIndex.create(128, 2, i -> source[i], budget, budget::check)) {
+        try (var index = CountRangeIndex.create(128, 2, i -> source[i], budget, () -> budget.charge(1))) {
             check(index != null, "cancellation index declined");
             index.buildStep();
             cancelled.set(true);
@@ -214,7 +214,7 @@ public final class CountRangeIndexTest {
         }
         check(budget.reservedBytes() == 0, "cancelled workspace leaked");
         var small = new PlanningBudget(0, 40_000_000, 1024, () -> false, System::nanoTime);
-        check(CountRangeIndex.create(128, 2, i -> source[i], small, small::check) == null, "memory refusal ignored");
+        check(CountRangeIndex.create(128, 2, i -> source[i], small, () -> small.charge(1)) == null, "memory refusal ignored");
         check(small.reservedBytes() == 0, "refused workspace leaked");
         var owned = budget();
         for (int[] shape : new int[][]{{17, 2}, {128, 65}, {65537, 2}}) {
@@ -224,7 +224,7 @@ public final class CountRangeIndexTest {
             var last = point.clone();
             last[0] = BigInteger.ONE.shiftLeft(1025);
             try (var index = CountRangeIndex.create(size, dimensions, i -> i == size - 1 ? last : point,
-                    owned, owned::check)) {
+                    owned, () -> owned.charge(1))) {
                 check(index != null, "valid table refused");
                 while (!index.buildStep()) {}
                 index.begin(last, last);
@@ -234,13 +234,13 @@ public final class CountRangeIndexTest {
             check(owned.reservedBytes() == 0, "widened index leaked");
         }
         source[37][0] = null;
-        check(CountRangeIndex.create(128, 2, i -> source[i], owned, owned::check) == null, "malformed input accepted");
+        check(CountRangeIndex.create(128, 2, i -> source[i], owned, () -> owned.charge(1)) == null, "malformed input accepted");
         check(owned.reservedBytes() == 0, "invalid input leaked");
         source[37][0] = BigInteger.ZERO;
         var checks = new int[1];
         try {
             CountRangeIndex.create(128, 2, i -> source[i], owned, () -> {
-                owned.check();
+                owned.charge(1);
                 if (++checks[0] == 500) throw new CancellationException();
             });
             throw new AssertionError("construction cancellation ignored");

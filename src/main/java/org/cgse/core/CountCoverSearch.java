@@ -175,7 +175,7 @@ final class CountCoverSearch implements CountCursor.Proving {
                     stage = Stage.PRICE;
                     return;
                 }
-                budget.check();
+                budget.charge(1);
                 var source = original.get(index++);
                 limit = source.upper();
                 terms = source.terms().entrySet().iterator();
@@ -184,7 +184,7 @@ final class CountCoverSearch implements CountCursor.Proving {
                 total = 0;
                 smallest = Integer.MAX_VALUE;
             } else if (terms.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = terms.next();
                 int i = term.getKey();
                 var a = term.getValue();
@@ -239,7 +239,7 @@ final class CountCoverSearch implements CountCursor.Proving {
                 scan();
                 uses[variable]--;
             } else {
-                budget.check();
+                budget.charge(1);
                 privateTerm |= uses[variable] == 1;
             }
             if (column < row.terms.size()) return;
@@ -305,7 +305,7 @@ final class CountCoverSearch implements CountCursor.Proving {
             // A single local ordering contains at most one word of items.
             private void insert() {
                 if (inserting == null) {
-                    budget.check();
+                    budget.charge(1);
                     inserting = source.terms.get(sorted.size());
                     int i = inserting.variable;
                     local[i] = costs[i] / uses[i] + (members.get(i).size() < costs[i] % uses[i] ? 1 : 0);
@@ -486,7 +486,7 @@ final class CountCoverSearch implements CountCursor.Proving {
     }
 
     private void verify() {
-        budget.check();
+        budget.charge(1);
         var row = original.get(cursor);
         if (terms == null) {
             terms = row.terms().entrySet().iterator();
@@ -556,7 +556,7 @@ final class CountCoverSearch implements CountCursor.Proving {
     }
 
     private void backtrack() {
-        budget.check();
+        budget.charge(1);
         pivot = choices[--depth];
         index = 0;
         phase = Phase.RESTORE;

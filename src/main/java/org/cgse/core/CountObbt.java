@@ -64,7 +64,7 @@ final class CountObbt implements AutoCloseable {
                 budget.checkpoint();
                 return finish();
             }
-            budget.check();
+            budget.charge(1);
             int id = variables.get(cursor);
             if (linear == null) {
                 budget.wordOperations(0, lower.length);
@@ -114,7 +114,7 @@ final class CountObbt implements AutoCloseable {
         if (dual == null || dual.length != rows.size()) return null;
         BigInteger divisor = BigInteger.ONE;
         for (var value : dual) {
-            budget.check();
+            budget.charge(1);
             if (value.signum() < 0) return null;
             divisor = divisor.multiply(value.denominator().divide(divisor.gcd(value.denominator())));
             if (divisor.bitLength() > 512) return null;
@@ -127,12 +127,12 @@ final class CountObbt implements AutoCloseable {
             BigInteger weight = dual[r].numerator().multiply(divisor.divide(dual[r].denominator()));
             weights.add(weight);
             for (var term : rows.get(r).terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 sum[term.getKey()] = sum[term.getKey()].add(weight.multiply(term.getValue()));
             }
         }
         for (int i = 0; i < sum.length; i++) {
-            budget.check();
+            budget.charge(1);
             BigInteger expected = i == variable ? (minimum ? divisor.negate() : divisor) : BigInteger.ZERO;
             BigInteger surplus = sum[i].subtract(expected);
             if (surplus.signum() < 0) return null;

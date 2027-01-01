@@ -57,14 +57,14 @@ final class CountBoolean implements CountContinuation.WithProof, CountCursor.Lea
                              BigInteger[] upper, PlanningBudget budget) {
         int choices = 0;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (lower[i].equals(upper[i])) continue;
             if (!choice(lower[i], upper[i])) return false;
             choices++;
         }
         if (choices == 0) return false;
         for (var row : rows) for (var entry : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = entry.getKey();
             if (!lower[id].equals(upper[id]) && entry.getValue().abs().compareTo(BigInteger.ONE) > 0) return false;
         }
@@ -387,7 +387,7 @@ final class CountBoolean implements CountContinuation.WithProof, CountCursor.Lea
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

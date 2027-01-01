@@ -45,14 +45,14 @@ final class CountEquationSlices implements AutoCloseable {
         highX = upper[x];
         long coefficientBits = 1, valueBits = rhs.bitLength();
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             valueBits = Math.max(valueBits, Math.max(lower[i].bitLength(), upper[i].bitLength()));
         }
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             valueBits = Math.max(valueBits, row.upper().bitLength());
             for (var value : row.terms().values()) {
-                budget.check();
+                budget.charge(1);
                 coefficientBits = Math.max(coefficientBits, value.bitLength());
             }
         }
@@ -80,7 +80,7 @@ final class CountEquationSlices implements AutoCloseable {
                 compile(row);
                 return complete;
             }
-            budget.check();
+            budget.charge(1);
             BigInteger g = a.gcd(b);
             period = b.abs().divide(g);
             BigInteger inverse = period.equals(BigInteger.ONE) ? BigInteger.ZERO : a.divide(g).mod(period).modInverse(period);
@@ -91,13 +91,13 @@ final class CountEquationSlices implements AutoCloseable {
         }
         BigInteger low = lowX, high = highX;
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             BigInteger bound = row.upper.subtract(row.z.multiply(next));
             if (row.x.signum() > 0) high = high.min(IntegerBounds.floor(bound, row.x));
             else low = low.max(IntegerBounds.ceil(bound, row.x));
             if (low.compareTo(high) > 0) break;
         }
-        budget.check();
+        budget.charge(1);
         if (low.compareTo(high) <= 0) {
             BigInteger value = low.add(residue.subtract(low).mod(period));
             if (value.compareTo(high) <= 0) {
@@ -118,7 +118,7 @@ final class CountEquationSlices implements AutoCloseable {
     private void compile(ExactLinearProgram.Constraint row) {
         BigInteger bound = row.upper();
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             if (id != x && id != y && id != z) bound = bound.subtract(term.getValue().multiply(lower[id]));
         }
@@ -154,14 +154,14 @@ final class CountEquationSlices implements AutoCloseable {
 
     private void verify(BigInteger[] found) {
         for (int i = 0; i < found.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (found[i].compareTo(lower[i]) < 0 || found[i].compareTo(upper[i]) > 0)
                 throw new IllegalStateException("Equation slice exceeds original domain");
         }
         for (var row : original) {
             BigInteger value = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 value = value.add(term.getValue().multiply(found[term.getKey()]));
             }
             if (value.compareTo(row.upper()) > 0) throw new IllegalStateException("Equation slice violates original row");

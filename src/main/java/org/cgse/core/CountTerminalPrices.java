@@ -95,7 +95,7 @@ final class CountTerminalPrices {
         for (var m : materials) if (m.raw) {
             BigInteger gcd = ZERO;
             for (var n : m.terms.values()) {
-                budget.check();
+                budget.charge(1);
                 gcd = gcd.gcd(n);
                 if (gcd.equals(ONE)) break;
             }
@@ -135,7 +135,7 @@ final class CountTerminalPrices {
                     var size = unit[r.index];
                     var delta = r.terms.getOrDefault(b, ZERO).multiply(x)
                             .subtract(r.terms.getOrDefault(a, ZERO).multiply(y)).divide(size);
-                    budget.check();
+                    budget.charge(1);
                     if (delta.signum() != gap.signum()) continue;
                     var factor = gap.divideAndRemainder(delta);
                     if (factor[1].signum() != 0) continue;

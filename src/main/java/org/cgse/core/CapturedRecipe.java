@@ -209,7 +209,7 @@ public final class CapturedRecipe<K> {
         /** At most 256 variants per pattern; callers yield between variants. */
         public Resolved<K> next() {
             if (!hasNext()) throw new NoSuchElementException();
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (selections == null) prepare();
             int slotCount = 0;
             for (int slot = 0; slot < indices.length; slot++)
@@ -285,7 +285,7 @@ public final class CapturedRecipe<K> {
                                   List<List<Picked<K>>> out, PlanningBudget budget, boolean skipEmptyTail) {
         for (int at = start; at < candidates.size() && out.size() < MAX_VARIANTS; at++) {
             for (long count = left; count > 0 && out.size() < MAX_VARIANTS; count--) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 selected.add(new Picked<>(candidates.get(at), count));
                 if (count == left) {
                     if (selected.size() > 1) out.add(List.copyOf(selected));

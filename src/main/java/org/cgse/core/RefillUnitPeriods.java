@@ -39,7 +39,7 @@ final class RefillUnitPeriods implements AutoCloseable {
             prefix = new int[atoms.size()]; index = 1; phase = Phase.PREFIX; return false;
         }
         do {
-            budget.check();
+            budget.charge(1);
             switch (phase) {
                 case UNWRAP -> {
                     if (unit instanceof PlanStep.Repeat r) {

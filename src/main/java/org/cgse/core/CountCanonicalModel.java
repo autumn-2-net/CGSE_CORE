@@ -36,7 +36,7 @@ final class CountCanonicalModel implements AutoCloseable {
     CountMapping substitution() {
         int[] inverse = new int[order.length];
         for (int i = 0; i < order.length; i++) {
-            budget.check();
+            budget.charge(1);
             inverse[order[i]] = i;
         }
         return CountMapping.representatives(inverse);

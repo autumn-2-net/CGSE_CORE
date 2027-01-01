@@ -105,7 +105,7 @@ final class CountDifference implements AutoCloseable {
     }
 
     private boolean explain() {
-        budget.check();
+        budget.charge(1);
         var at = visited.putIfAbsent(walk, axioms.size());
         if (at == null && walk.parent != null) {
             if (!budget.tryReserveSpare(320)) return true;

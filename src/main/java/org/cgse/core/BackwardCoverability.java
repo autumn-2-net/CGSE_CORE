@@ -503,7 +503,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
     }
 
     private boolean finish(Result value) {

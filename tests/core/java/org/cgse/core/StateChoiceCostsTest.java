@@ -90,7 +90,7 @@ public final class StateChoiceCostsTest {
         check(budget.reservedBytes() == 0, "Equal-loss analysis leaked"); budget = budget();
         try (var policy = StateChoiceRepair.<Long>create(budget)) {
             policy.protect(needed);
-            for (int i = 0; i < 32_769; i++) budget.check();
+            for (int i = 0; i < 32_769; i++) budget.charge(1);
             check(policy.refineCosts(needed, List.of(used), List.of(9L, Long.MAX_VALUE)) &&
                     policy.cost(used, Long.MAX_VALUE) != policy.cost(used, 9L), "Unrelated work discarded useful cost feedback");
         }

@@ -119,7 +119,7 @@ public final class CountPeriodWindowTest {
             try (var model = CountScheduleInput.fixed(rules, Map.of(), stock, Set.of(), b);
                  var work = CountPeriodWindow.create(model, counts, 13, ONE, b)) {
                 check(work != null, "fork admission");
-                while (!work.step()) b.check();
+                while (!work.step()) b.charge(1);
                 if (coolant == 0) check(work.result() == null, "borrowed from a future return");
                 else {
                     check(work.result() != null, "failed to recover the disputed coolant");
@@ -149,7 +149,7 @@ public final class CountPeriodWindowTest {
         var b = new PlanningBudget(0, 1600, 1600, 8192, 1L << 20, () -> false, System::nanoTime);
         try (var model = CountScheduleInput.fixed(rules, Map.of("T", n), stock, Set.of(), b);
              var work = CountSchedule.forFlow(model, amounts, b, false)) {
-            while (!work.step()) b.check();
+            while (!work.step()) b.charge(1);
             check(work.result() == CountSchedule.Result.WITNESS, "unfunded first turn");
             check(work.witness() instanceof PlanStep.Repeat w && w.times() == 5, "expected a single three-turn tile");
             CountPeriodBoundaryTest.replay(work.witness(), rules, stock,
@@ -173,7 +173,7 @@ public final class CountPeriodWindowTest {
             var b = budget(new AtomicBoolean());
             try (var model = CountScheduleInput.fixed(rules, Map.of("T", valueOf(5)), stock, Set.of(), b);
                  var work = CountSchedule.forFlow(model, amounts, b, false)) {
-                while (!work.step()) b.check();
+                while (!work.step()) b.charge(1);
                 check(work.result() == CountSchedule.Result.WITNESS, "lost the primitive word");
                 CountPeriodBoundaryTest.replay(work.witness(), rules, stock, expected);
                 check(b.searchWork() <= 512, "repeated ordering effort " + b.searchWork());
@@ -194,7 +194,7 @@ public final class CountPeriodWindowTest {
         try (var model = CountScheduleInput.fixed(competing, Map.of(), Map.of("A", 1L), Set.of(), b);
              var probe = new CountPeriodSchedule<>(model, counts, b)) {
             check(probe.probeWindow(ONE), "primitive probe was skipped");
-            while (!probe.step()) b.check();
+            while (!probe.step()) b.charge(1);
             check(probe.witness() == null && probe.blockedEndpoint(),
                     "did not detect absent starter " + b.diagnostics());
         }
@@ -282,7 +282,7 @@ public final class CountPeriodWindowTest {
              var work = CountPeriodWindow.create(model, new BigInteger[]{valueOf(3), valueOf(4), ONE, TWO},
                      20, ONE, b)) {
             check(work != null, "credit guard admission");
-            while (!work.step()) b.check();
+            while (!work.step()) b.charge(1);
             check(work.result() == null, "reclamation cannot fund its own startup stock");
         }
         check(b.reservedBytes() == 0, "opening leak");
@@ -358,7 +358,7 @@ public final class CountPeriodWindowTest {
             try (var model = CountScheduleInput.fixed(shuffled, Map.of(), stock, Set.of(), b);
                  var work = CountPeriodWindow.create(model, counts, ports, ONE, b)) {
                 check(work != null, "window refused reduced block");
-                while (!work.step()) b.check();
+                while (!work.step()) b.charge(1);
                 check(work.result() != null, "lost reduced block " + shuffled);
                 check(b.searchWork() <= maxWork, "recovery cost " + b.searchWork() + " for " + shuffled);
                 CountPeriodBoundaryTest.replay(work.result(), shuffled, stock, expected);

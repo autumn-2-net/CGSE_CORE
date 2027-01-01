@@ -49,7 +49,7 @@ final class GraphSeedEntries<K> implements AutoCloseable {
     boolean step() {
         budget.checkpoint();
         if (complete) return true;
-        budget.check();
+        budget.charge(1);
         switch (phase) {
             case 0 -> {
                 if (!regions.hasNext()) return complete = true;

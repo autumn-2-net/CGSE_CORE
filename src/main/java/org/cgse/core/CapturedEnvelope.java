@@ -45,7 +45,7 @@ final class CapturedEnvelope {
         Meter(PlanningBudget account, Guard guard) { this.account = account; this.guard = guard; }
         void work() {
             if (guard != null) guard.work();
-            else account.check();
+            else account.charge(1);
         }
         void scan() {
             if (guard != null) guard.work();

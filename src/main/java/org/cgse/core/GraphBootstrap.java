@@ -71,7 +71,7 @@ final class GraphBootstrap<K> implements AutoCloseable {
     TaskState advance() {
         if (result != null) return TaskState.FINISHED;
         try (var scope = budget.algorithm(ID)) {
-            budget.check();
+            budget.charge(1);
             if (assembly != null) {
                 if (!assembly.step()) return TaskState.RUNNABLE;
                 result = assembly.result();

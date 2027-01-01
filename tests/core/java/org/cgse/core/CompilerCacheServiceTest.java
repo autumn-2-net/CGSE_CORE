@@ -32,8 +32,8 @@ public final class CompilerCacheServiceTest {
         check(closure != null && program != null, "missing cold product");
         var cancel = new AtomicBoolean();
         var b = new PlanningBudget(0, 1, 1, 0, 1, cancel::get, System::nanoTime);
-        b.check();
-        b.compilationCheck();
+        b.charge(1);
+        b.compilationCharge(1);
         long used = b.threadTicks();
         long service = b.serviceTicks();
         for (int i = 0; i < 16; i++) {

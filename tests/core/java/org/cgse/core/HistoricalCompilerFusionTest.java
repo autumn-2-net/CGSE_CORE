@@ -26,8 +26,8 @@ public final class HistoricalCompilerFusionTest {
         b.charge(1024); require(b.threadSearchWork()-searchBefore==1024,"local search quota mismatch");
         require(b.nodes() == 2048 && b.threadWork() - before == 2048 && b.remainingWork() == 0, "work disappeared");
         boolean search = false, compile = false;
-        try { b.check(); } catch (PlanningBudget.Exhausted e) { search = e.getMessage().contains("search_work="); }
-        try { b.compilationCheck(); } catch (PlanningBudget.Exhausted e) { compile = e.getMessage().contains("compilation_work="); }
+        try { b.charge(1); } catch (PlanningBudget.Exhausted e) { search = e.getMessage().contains("search_work="); }
+        try { b.compilationCharge(1); } catch (PlanningBudget.Exhausted e) { compile = e.getMessage().contains("compilation_work="); }
         require(search && compile, "independent caps");
         var parallel = budget(200_000);
         var threads = Executors.newFixedThreadPool(4);
@@ -46,15 +46,15 @@ public final class HistoricalCompilerFusionTest {
             try { if(structural)huge.compilationCharge(Long.MAX_VALUE);else huge.charge(Long.MAX_VALUE); }
             catch(PlanningBudget.Exhausted e){stopped=true;}
             require(stopped && huge.nodes()>0, "overflow");
-            try {if(structural)huge.compilationCheck();else huge.check();throw new AssertionError("overflow reopened");}
+            try {if(structural)huge.compilationCharge(1);else huge.charge(1);throw new AssertionError("overflow reopened");}
             catch(PlanningBudget.Exhausted expected){}
         }
         var clock = new java.util.concurrent.atomic.AtomicLong();
         var timeout = new PlanningBudget(1,100,1000,()->false,clock::get);
         timeout.start(); clock.set(1_000_000);
-        try {timeout.compilationCheck();throw new AssertionError("compile timeout missing");}catch(PlanningBudget.Exhausted e){require(e.limit()==PlanningStatus.Stop.TIMEOUT,"timeout type");}
+        try {timeout.compilationCharge(1);throw new AssertionError("compile timeout missing");}catch(PlanningBudget.Exhausted e){require(e.limit()==PlanningStatus.Stop.TIMEOUT,"timeout type");}
         var cancelled=budget(100);cancelled.cancel();
-        try{cancelled.compilationCheck();throw new AssertionError("compile cancellation missing");}catch(CancellationException expected){}
+        try{cancelled.compilationCharge(1);throw new AssertionError("compile cancellation missing");}catch(CancellationException expected){}
         System.out.println("independent compiler/search caps, fractional parallel accounting, shared cancellation/timeout and overflow passed");
     }
     static void topology() {

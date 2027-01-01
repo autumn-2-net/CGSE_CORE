@@ -29,7 +29,7 @@ public final class StockFrontierAdmissionTest {
         var compiler = new GraphCompiler<>(List.of(recipe(0, bill(1, 1), bill(0, 1))));
         try (var view = new GraphStockViewPortfolio<>(compiler, "k0", 1, bill(1, 1), Set.of(), Map.of(),
                 Set.of(), false, true, CatalystPolicy.MINIMAL, b, 0)) {
-            b.check(); // A sibling spent the last available search unit.
+            b.charge(1); // A sibling spent the last available search unit.
             if (cancel) b.cancel();
             try {
                 while (!view.step()) {}

@@ -119,7 +119,7 @@ final class CountLpHint {
                 }
                 if (point == null) point = new double[offsets.length];
                 while (lifted < point.length) {
-                    budget.check();
+                    budget.charge(1);
                     int i = lifted++;
                     int id = projection.map()[i];
                     point[i] = offsets[i].doubleValue() + (id < 0 ? 0 : ready.point()[id]);

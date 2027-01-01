@@ -85,7 +85,7 @@ final class ReturnedStockBounds<K> implements AutoCloseable {
 
     boolean step() {
         if (phase < 0) return true;
-        budget.check();
+        budget.charge(1);
         int n = model.recipes.size();
         switch (phase) {
             case 0 -> {
@@ -246,7 +246,7 @@ final class ReturnedStockBounds<K> implements AutoCloseable {
             var cut = cuts.get(i);
             BigInteger gap = cut.upper().negate();
             for (var term : cut.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var bound = (term.getValue().signum() > 0 ? lower : upper)[term.getKey()];
                 if (bound == null) continue row;
                 gap = gap.add(bound.multiply(term.getValue()));

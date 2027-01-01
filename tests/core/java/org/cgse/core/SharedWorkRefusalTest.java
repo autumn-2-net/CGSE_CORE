@@ -98,14 +98,14 @@ public final class SharedWorkRefusalTest {
         account.exhausted(PlanningStatus.Stop.GRAPH_LIMIT, "local source frontier");
         account.operation(PlanningBudget.Operation.SCAN, 0);
         require(account.searchTicks() == 2L * one, "failed to use affordable fractional work");
-        account.compilationCheck();
+        account.compilationCharge(1);
         try {
-            account.check();
+            account.charge(1);
             throw new AssertionError("expected a cumulative stop");
         } catch (PlanningBudget.Exhausted stop) {
             var other = account.independentSolve(() -> false);
-            other.check();
-            other.compilationCheck();
+            other.charge(1);
+            other.compilationCharge(1);
             require(other.searchWork() == 1 && other.compilationWork() == 1, "stop crossed independent solves");
         }
     }

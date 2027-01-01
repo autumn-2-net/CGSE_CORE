@@ -60,8 +60,8 @@ final class CountViewCuts extends CountViewFacts {
         int from = cursor.next;
         var journal = budget.proofJournal();
         for (; cursor.next < cuts.size(); cursor.advance()) {
-            budget.check();
             if (cursor.next != from && budget.yieldRequested()) break;
+            budget.charge(1);
             var cut = cuts.get(cursor.next);
             try (var visit = new Visit(cursor)) {
                 if (!certified(view.rows(), cut, visit)) {
@@ -95,7 +95,7 @@ final class CountViewCuts extends CountViewFacts {
         long live = 512L + words(cut.divisor());
         if (!visit.workspace(live)) return false;
         for (var parent : cut.parents().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = parent.getKey();
             BigInteger weight = parent.getValue();
             if (id < 0 || id >= source.size() || weight.signum() < 0) return false;
@@ -106,7 +106,7 @@ final class CountViewCuts extends CountViewFacts {
             upper = upper.add(row.upper().multiply(weight));
             live += words(upper) - before;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger old = sum.get(term.getKey());
                 if (!visit.workspace(live + 512 + words(term.getValue()) + words(weight))) return false;
                 var value = term.getValue().multiply(weight);
@@ -123,7 +123,7 @@ final class CountViewCuts extends CountViewFacts {
         }
         if (sum.size() != cut.row().terms().size()) return false;
         for (var term : sum.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var qr = term.getValue().divideAndRemainder(cut.divisor());
             if (qr[1].signum() != 0 || !qr[0].equals(cut.row().terms().get(term.getKey()))) return false;
         }
@@ -139,7 +139,7 @@ final class CountViewCuts extends CountViewFacts {
         long live = 512L + words(row.upper()) + 512L * row.terms().size();
         BigInteger multiplier = BigInteger.ONE;
         for (int id : row.terms().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (id < 0 || id >= coordinates.length || coordinates[id] == null) return null;
             BigInteger divisor = coordinates[id].scale().abs();
             if (!visit.workspace(live + 4 * (words(multiplier) + words(divisor)))) return null;
@@ -148,7 +148,7 @@ final class CountViewCuts extends CountViewFacts {
         BigInteger upper = row.upper().multiply(multiplier);
         Map<Integer, BigInteger> terms = new TreeMap<>();
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             Coordinate c = coordinates[term.getKey()];
             live += words(term.getValue()) + words(multiplier);
             if (!visit.workspace(live + words(upper) + words(c.offset()))) return null;
@@ -172,8 +172,8 @@ final class CountViewCuts extends CountViewFacts {
         int after = cursor.next;
         int imported = 0;
         for (; cursor.next < facts.size(); cursor.advance()) {
-            budget.check();
             if (cursor.next != after && budget.yieldRequested()) break;
+            budget.charge(1);
             Fact fact = facts.get(cursor.next);
             if (fact.origin == consumer) continue;
             try (var visit = new Visit(cursor)) {

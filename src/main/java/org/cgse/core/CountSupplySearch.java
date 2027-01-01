@@ -221,7 +221,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             if (budget.yieldRequested()) return false;
         }
         while (loading != null && loading.hasNext()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var key = loading.next();
             supplied.add(key);
             required.add(key);
@@ -270,7 +270,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     private boolean domain() {
         for (int i = 0; i < 64 && index < model.rowKeys.size(); i++, index++) {
-            budget.check();
+            budget.charge(1);
             K key = model.rowKeys.get(index);
             if (target.equals(key) || !compiler.producers(key).isEmpty() || compiler.hasVerificationProducer(key)) continue;
             supplied.add(key);
@@ -353,7 +353,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     private boolean withinLots(GraphPlan<K> plan) {
         for (var item : plan.missingExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (item.getValue().compareTo(credits.getOrDefault(item.getKey(), BigInteger.ZERO)) > 0) return false;
         }
         return true;
@@ -374,7 +374,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean lots() {
         if (neighbor == null) {
             for (int i = 0; i < 64 && row < model.rowKeys.size(); i++, row++) {
-                budget.check();
+                budget.charge(1);
                 K key = model.rowKeys.get(row);
                 var have = PlanningInventory.exactAmount(stock, key);
                 if (have.signum() <= 0) continue;
@@ -454,7 +454,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     // physical replay can still fail or leave a bill above the floor.
     private boolean compareMix() {
         if (mixTerms == null) {
-            budget.check();
+            budget.charge(1);
             var minimum = floors.shortage(purchaseRow);
             if (!cyclic.exactDebitRow() || minimum.signum() <= 0) return projectMix();
             var original = model.constraints.get(purchaseRow);
@@ -462,7 +462,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             mixTerms = original.terms().entrySet().iterator();
         }
         for (int i = 0; i < 64 && mixTerms.hasNext(); i++) {
-            budget.check();
+            budget.charge(1);
             var term = mixTerms.next();
             balance = CountBounds.addProduct(balance, term.getValue(), cyclic.proposedRuns(term.getKey()));
         }
@@ -774,7 +774,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean checkDebits() {
         for (int i = 0; i < 64; i++) {
             if (i > 0 && budget.yieldRequested()) return false;
-            budget.check();
+            budget.charge(1);
             if (configurations != null && configurations.hasNext()) {
                 K key = configurations.next();
                 if (!supplied.contains(key) || external.contains(key)) continue;
@@ -815,7 +815,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean support() {
         if (support != null) {
             for (int i = 0; i < 64 && index < model.rowKeys.size(); i++, index++) {
-                budget.check();
+                budget.charge(1);
                 if (checked.missingExact().containsKey(model.rowKeys.get(index))) support.include(index);
             }
             if (index < model.rowKeys.size() || !support.step()) return false;
@@ -902,7 +902,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
      * more of it was simply a consequence of relaxing all raw inputs. */
     private boolean refine() {
         for (int i = 0; i < 64 && index < model.rowKeys.size(); i++, index++) {
-            budget.check();
+            budget.charge(1);
             K key = model.rowKeys.get(index);
             var gap = checked.missingExact().get(key);
             if (dual != null && supplied.contains(key) && !external.contains(key)) {
@@ -973,7 +973,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
      * the restricted proposal to rule out the original order. */
     private boolean direct() {
         for (int i = 0; i < 64; i++) {
-            budget.check();
+            budget.charge(1);
             if (inputs != null && inputs.hasNext()) {
                 K input = inputs.next();
                 if (RecipeCountModel.change(conversion, input) >= 0 || RecipeCountModel.change(jointSource, input) <= 0)
@@ -986,7 +986,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                     return proposeDemand(supplied, conversion);
                 }
                 if (blocked) {
-                    for (K key : protectedStock) { budget.check(); supplied.add(key); }
+                    for (K key : protectedStock) { budget.charge(1); supplied.add(key); }
                     releaseModel();
                 } else {
                     // As for a different rounding, continue the full proof
@@ -1032,7 +1032,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             var bill = checked.missingExact().keySet();
             if (supplied.size() - external.size() <= bill.size()) return assess();
             for (var key : bill) {
-                budget.check();
+                budget.charge(1);
                 if (!credits.containsKey(key)) return assess();
             }
             long bytes = 128L + 96L * supplied.size();
@@ -1040,7 +1040,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             memory += bytes;
             var remaining = new LinkedHashSet<K>();
             for (var key : supplied) {
-                budget.check();
+                budget.charge(1);
                 if (!bill.contains(key)) remaining.add(key);
             }
             checkingAlternative = true;
@@ -1059,7 +1059,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (stockOfScarce.signum() <= 0) return false;
         var shortfall = checked.missingExact().get(scarce);
         for (var purchase : candidate.missingExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = purchase.getKey();
             if (!checked.missingExact().containsKey(key) || purchase.getValue().multiply(stockOfScarce)
                     .compareTo(shortfall.multiply(PlanningInventory.exactAmount(stock, key))) >= 0) return false;
@@ -1069,7 +1069,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     private boolean compare() {
         while (priceScan.hasNext()) {
-            budget.check();
+            budget.charge(1);
             var entry = priceScan.next();
             K key = entry.getKey();
             var price = entry.getValue();

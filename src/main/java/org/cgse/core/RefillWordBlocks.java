@@ -36,7 +36,7 @@ final class RefillWordBlocks implements AutoCloseable {
         if (phase == Phase.DONE) return true;
         int size = reverse.size();
         do {
-            budget.check();
+            budget.charge(1);
             switch (phase) {
                 case INDEX -> {
                     if (previous == null) {

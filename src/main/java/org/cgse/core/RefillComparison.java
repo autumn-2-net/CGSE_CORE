@@ -43,7 +43,7 @@ abstract class RefillComparison<K> {
             }
             if (visited && !budget.continueTurn()) return false;
             visited = true;
-            budget.check();
+            budget.charge(1);
             if (pending == null) pending = entries.next();
             var e = pending;
             K key = e.getKey();

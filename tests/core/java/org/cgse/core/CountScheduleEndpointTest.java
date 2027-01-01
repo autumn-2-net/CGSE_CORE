@@ -21,7 +21,7 @@ public final class CountScheduleEndpointTest {
         var sizes = rules.stream().map(r -> counts.get(r.id())).toArray(BigInteger[]::new);
         try (var model = CountScheduleInput.fixed(rules, Map.of("T", valueOf(15)), stock, Set.of(), b);
              var work = CountSchedule.forFlow(model, sizes, b, false)) {
-            while (!work.step()) b.check();
+            while (!work.step()) b.charge(1);
             if (feasible) {
                 check(work.result() == CountSchedule.Result.WITNESS, "lost a recharge");
                 CountPeriodBoundaryTest.replay(work.witness(), rules, stock, counts);
@@ -81,7 +81,7 @@ public final class CountScheduleEndpointTest {
                     var b = new PlanningBudget(0, 4_000, 4_000, 8192, 1L << 20, () -> false, System::nanoTime);
                     try (var model = CountScheduleInput.fixed(rules, Map.of(), stock, Set.of(), b);
                          var window = CountPeriodWindow.create(model, sizes, 6, BigInteger.ONE, b)) {
-                        while (!window.step()) b.check();
+                        while (!window.step()) b.charge(1);
                         check(window.blockedEndpoint() == (extra == 0), "second receipt " + p + "/" + backwards);
                         if (extra > 0) {
                             check(window.result() != null, "funded word " + p + "/" + backwards);

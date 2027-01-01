@@ -90,7 +90,7 @@ final class BatchTransfer {
         var prefix = new ArrayList<PlanStep>();
         var suffix = new ArrayDeque<PlanStep>();
         for (;;) {
-            budget.check();
+            budget.charge(1);
             if (!space.test(640)) return null;
             var hits = length.multiply(r).add(offset).divide(m);
             if (hits.signum() == 0 || hits.equals(length)) {

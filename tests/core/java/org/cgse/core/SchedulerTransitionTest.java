@@ -81,7 +81,7 @@ public final class SchedulerTransitionTest {
                 @Override public TaskTransition resume(PlanningScheduler.Slice slice) {
                     if (!inUse.compareAndSet(false, true)) throw new AssertionError("double owner");
                     try {
-                        b.check();
+                        b.charge(1);
                         return switch (changes.incrementAndGet()) {
                             case 1, 2 -> RUNNABLE;
                             case 3 -> YIELDED;
@@ -140,7 +140,8 @@ public final class SchedulerTransitionTest {
                         try { if (!start.await(5, TimeUnit.SECONDS)) throw new AssertionError("missing peer"); }
                         catch (InterruptedException e) { throw new AssertionError(e); }
                     }
-                    if (charged && !slice.next()) throw new AssertionError("overdrawn slice");
+                    if (charged && !slice.nextUncharged()) throw new AssertionError("overdrawn slice");
+                    if (charged) slice.budget().charge(1);
                     log.add(id);
                     return ++count == 5 ? FINISHED : RUNNABLE;
                 }

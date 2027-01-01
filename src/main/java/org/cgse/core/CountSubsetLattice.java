@@ -56,13 +56,13 @@ final class CountSubsetLattice implements AutoCloseable {
         if (values.length < 4 || values.length >= Long.SIZE - 1) return false;
         int bits = 0;
         for (long value : values) {
-            budget.check();
+            budget.charge(1);
             if (value == 0 || value == Long.MIN_VALUE) return false;
             bits = Math.max(bits, 64 - Long.numberOfLeadingZeros(Math.abs(value)));
         }
         if (bits < values.length) return false;
         for (int i = 0; i < values.length; i++) for (int j = 0; j < i; j++) {
-            budget.check();
+            budget.charge(1);
             // Repeated weights favor the exact quarter-representative matcher.
             if (Math.abs(values[i]) == Math.abs(values[j])) return false;
         }
@@ -293,7 +293,7 @@ final class CountSubsetLattice implements AutoCloseable {
         pivot = Math.max(1, block++); reduceStage = 0; insertStage = 0; phase = 2;
     }
 
-    private void charge() { budget.check(); work++; }
+    private void charge() { budget.charge(1); work++; }
     private static BigInteger bounded(BigInteger value) {
         if (value.bitLength() > 512) throw new PrecisionLimit();
         return value;

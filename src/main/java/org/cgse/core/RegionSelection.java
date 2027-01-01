@@ -233,12 +233,13 @@ public final class RegionSelection<K> implements AutoCloseable {
 
     private boolean advanceOrder() {
         if (trial != null) return scoreOrder();
-        budget.check();
+        budget.checkpoint();
         budget.phase(PlanningBudget.Phase.SOLVE);
         List<GraphRecipe<K>> recipes = region.recipes();
         switch (phase) {
             case INDEX -> {
                 if (index < recipes.size()) {
+                    budget.charge(1);
                     GraphRecipe<K> recipe = recipes.get(index++);
                     byId.put(recipe.id(), recipe);
                     produced.addAll(recipe.outputs().keySet());
@@ -254,6 +255,7 @@ public final class RegionSelection<K> implements AutoCloseable {
             }
             case BUILD -> {
                 if (index < recipes.size()) {
+                    budget.charge(1);
                     int trial = order - (preferredOrder == null ? 0 : 1);
                     GraphRecipe<K> recipe = trial < 0 ? preferredOrder.get(index) :
                             recipes.get((index - trial + recipes.size()) % recipes.size());
@@ -273,7 +275,9 @@ public final class RegionSelection<K> implements AutoCloseable {
                     if (!scaled && region.cyclic()) {
                         scaled = true;
                         workingCopies = (int) Math.min(catalystPolicy.parallelism(), amount);
-                        for (K key : produced) if (summary.required(key).signum() > 0) {
+                        for (K key : produced) {
+                            budget.charge(1);
+                            if (summary.required(key).signum() <= 0) continue;
                             int allowance = waves == null ? catalystPolicy.maxExtraCopies() : waves.allowance(key);
                             // A closed carrier cannot pay for an extra lane. A
                             // bootstrap excludes these same rows. This limits
@@ -304,6 +308,7 @@ public final class RegionSelection<K> implements AutoCloseable {
             }
             case SCALE -> {
                 if (keys.hasNext()) {
+                    budget.charge(1);
                     K key = keys.next();
                     // Supply covers working inventory and any retained seed.
                     // Forced output is a separate manufacturing obligation.
@@ -354,6 +359,7 @@ public final class RegionSelection<K> implements AutoCloseable {
             }
             case STARTUP -> {
                 if (count.signum() > 0 && region.cyclic() && preserve && keys.hasNext()) {
+                    budget.charge(1);
                     K key = keys.next();
                     if (summary.delta(key).signum() >= 0 && summary.required(key).signum() > 0) {
                         BigInteger requiredSeed = summary.required(key);
@@ -406,6 +412,7 @@ public final class RegionSelection<K> implements AutoCloseable {
             }
             case DEBIT -> {
                 if (keys.hasNext()) {
+                    budget.charge(1);
                     K key = keys.next();
                     BigInteger required = runs.signum() == 0 ? BigInteger.ZERO : summary.required(key)
                             .add(summary.delta(key).negate().max(BigInteger.ZERO).multiply(runs.subtract(BigInteger.ONE)));
@@ -515,7 +522,7 @@ public final class RegionSelection<K> implements AutoCloseable {
         if (preference != null && preference.choice == choice) return preference.funded;
         BigInteger runs = choice.runs(), preceding = runs.subtract(BigInteger.ONE).max(BigInteger.ZERO);
         for (K key : produced) {
-            budget.check();
+            budget.charge(1);
             if (external.contains(key)) continue;
             BigInteger delta = choice.summary().delta(key);
             BigInteger prefix = runs.signum() == 0 ? BigInteger.ZERO : choice.summary().required(key)

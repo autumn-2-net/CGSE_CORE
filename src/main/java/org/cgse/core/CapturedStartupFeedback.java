@@ -137,14 +137,14 @@ final class CapturedStartupFeedback<K> {
         rules.add(rule);
         var flexible = new ArrayList<Gate<K>>();
         for (int i = 0; i < slots.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var choices = slots.get(i);
             if (choices.isEmpty() || pooled.contains(i)) continue;
             var input = recipe.inputs().get(i);
             var gate = new Gate<K>();
             boolean free = false;
             for (var edge : choices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = edge.getValue();
                 owners.put(id, rule);
                 if (point[id].signum() == 0) {
@@ -164,7 +164,7 @@ final class CapturedStartupFeedback<K> {
         if (rule.match == null) for (var gate : flexible)
             addGate(rule, recipe, slots.get(gate.slot), gate);
         for (var entry : rule.needs.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var gate = new Gate<K>();
             gate.costs.put(entry.getKey(), ZERO);
             rule.gates.add(gate);
@@ -175,7 +175,7 @@ final class CapturedStartupFeedback<K> {
                 continue;
             }
             for (var entry : gate.costs.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = entry.getKey();
                 var forced = rule.needs.get(key);
                 var gap = entry.getValue().add(forced == null ? ZERO : forced.amount)
@@ -185,7 +185,7 @@ final class CapturedStartupFeedback<K> {
             }
             if (gate.reached) continue;
             for (var entry : gate.costs.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 pools.computeIfAbsent(entry.getKey(), k -> new Pool<>()).waiting
                         .add(new Wait<>(rule, gate, entry.getValue()));
             }
@@ -205,12 +205,12 @@ final class CapturedStartupFeedback<K> {
             return;
         }
         if (!recipe.mixed(input))
-            gate.costs.replaceAll((k, v) -> { budget.check(); return v.multiply(copies); });
+            gate.costs.replaceAll((k, v) -> { budget.charge(1); return v.multiply(copies); });
         else if (input.multiplier() > 1) {
             gate.copies = copies;
             gate.parts = new LinkedHashMap<>();
             for (var edge : choices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = edge.getValue();
                 if (point[id].signum() == 0) continue;
                 K key = input.candidates().get(edge.getKey()).stack().what();
@@ -227,7 +227,7 @@ final class CapturedStartupFeedback<K> {
         var keys = new LinkedHashSet<K>();
         boolean shared = false;
         for (var gate : flexible) for (K key : gate.costs.keySet()) {
-            budget.check();
+            budget.charge(1);
             if (!keys.add(key)) shared = true;
         }
         if (!shared) return;
@@ -238,7 +238,7 @@ final class CapturedStartupFeedback<K> {
             boolean mixed = recipe.mixed(input);
             match.slot(mixed ? copies : ONE);
             for (var edge : slots.get(gate.slot).entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = edge.getValue();
                 var stack = input.candidates().get(edge.getKey()).stack();
                 keys.add(stack.what());
@@ -247,7 +247,7 @@ final class CapturedStartupFeedback<K> {
             }
         }
         for (K key : keys) {
-            budget.check();
+            budget.charge(1);
             pools.computeIfAbsent(key, k -> new Pool<>()).joint.add(rule);
         }
     }
@@ -263,11 +263,11 @@ final class CapturedStartupFeedback<K> {
     // Using max(cost) as M keeps weights small even for coprime stack sizes.
     private void mixed(Rule<K> rule, Gate<K> gate) {
         BigInteger scale = ONE;
-        for (var cost : gate.costs.values()) { budget.check(); scale = scale.max(cost); }
+        for (var cost : gate.costs.values()) { budget.charge(1); scale = scale.max(cost); }
         gate.scale = scale;
         var gap = scale.multiply(gate.copies);
         for (var term : gate.costs.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var key = term.getKey();
             var part = gate.parts.get(key);
             part.weight = scale.subtract(ONE).divide(term.getValue()).add(ONE);
@@ -284,7 +284,7 @@ final class CapturedStartupFeedback<K> {
         }
         gate.missing = gap;
         for (var term : gate.costs.entrySet()) {
-            budget.check();
+            budget.charge(1);
             pools.computeIfAbsent(term.getKey(), k -> new Pool<>()).mixed
                     .add(new Wait<>(rule, gate, gate.parts.get(term.getKey()).weight));
         }
@@ -298,7 +298,7 @@ final class CapturedStartupFeedback<K> {
         var batch = new LinkedHashMap<Integer, Long>();
         var left = gate.copies;
         for (var term : gate.costs.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var part = gate.parts.get(term.getKey());
             if (part.columns.size() != 1) return;
             int id = part.columns.get(0);
@@ -325,9 +325,9 @@ final class CapturedStartupFeedback<K> {
         // column has a constant per-use delta. Ignoring every negative delta
         // is an upper bound even when returns are tied to individual choices.
         for (var row : resources.entrySet()) {
-            budget.check();
+            budget.charge(1);
             for (var term : row.getValue().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int col = term.getKey();
                 if (term.getValue().signum() >= 0 || point[col].signum() == 0) continue;
                 var owner = owners.get(col);
@@ -340,7 +340,7 @@ final class CapturedStartupFeedback<K> {
         }
         while (!ready.isEmpty()) {
             var rule = ready.removeFirst();
-            budget.check();
+            budget.charge(1);
             if (rule.match != null) {
                 rule.blocked = rule.match.match(key -> freeStock(rule, key).add(pools.get(key).granted));
                 if (rule.blocked != null) {
@@ -351,7 +351,7 @@ final class CapturedStartupFeedback<K> {
                 if (!point[rule.column].equals(ONE)) rule.match.writeBatch(firstCopies);
             }
             for (var gain : rule.gains.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = gain.getKey();
                 if (onHand(key).signum() == 0)
                     arrivals.putIfAbsent(key, rule.layer + 1);
@@ -359,7 +359,7 @@ final class CapturedStartupFeedback<K> {
                 if (pool == null) continue;
                 pool.granted = pool.granted.add(gain.getValue());
                 for (var other : pool.joint) {
-                    budget.check();
+                    budget.charge(1);
                     if (other.blocked == null) continue;
                     var unit = other.blocked.units().get(key);
                     if (unit == null) continue;
@@ -375,12 +375,12 @@ final class CapturedStartupFeedback<K> {
                     ready.addLast(other);
                 }
                 while (!pool.waiting.isEmpty() && pool.waiting.peek().threshold().compareTo(pool.granted) <= 0) {
-                    budget.check();
+                    budget.charge(1);
                     var wait = pool.waiting.remove();
                     if (!wait.gate().reached) release(wait, rule.layer + 1);
                 }
                 for (var wait : pool.mixed) {
-                    budget.check();
+                    budget.charge(1);
                     var gate = wait.gate();
                     if (gate.reached) continue;
                     var part = gate.parts.get(key);
@@ -401,11 +401,11 @@ final class CapturedStartupFeedback<K> {
         var reasons = new LinkedHashMap<Rule<K>, Gate<K>>();
         var first = new LinkedHashMap<K, Rule<K>>();
         for (var rule : rules) {
-            budget.check();
+            budget.charge(1);
             if (rule.waiting == 0) continue;
             Gate<K> reason = null;
             for (var gate : rule.gates) {
-                budget.check();
+                budget.charge(1);
                 if (!gate.reached && (reason == null || gate.costs.size() < reason.costs.size())) reason = gate;
             }
             if (rule.blocked != null) {
@@ -424,11 +424,11 @@ final class CapturedStartupFeedback<K> {
             if (reason == null) return;
             reasons.put(rule, reason);
             for (K key : reason.costs.keySet()) {
-                budget.check();
+                budget.charge(1);
                 var previous = first.putIfAbsent(key, rule);
                 if (previous != null) rule.join(previous);
                 else for (var term : resources.getOrDefault(key, Map.of()).entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var owner = owners.get(term.getKey());
                     if (term.getValue().signum() < 0 && owner != null && owner.waiting > 0 &&
                             point[term.getKey()].signum() > 0) rule.join(owner);
@@ -437,19 +437,19 @@ final class CapturedStartupFeedback<K> {
         }
         var blocks = new LinkedHashMap<Rule<K>, Block<K>>();
         for (var reason : reasons.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var rule = reason.getKey();
             var block = blocks.computeIfAbsent(rule.root(), r -> new Block<>());
             var gate = reason.getValue();
-            for (int id : gate.substitutes) { budget.check(); block.substitutes.add(id); }
+            for (int id : gate.substitutes) { budget.charge(1); block.substitutes.add(id); }
             if (rule.blocked != null) jointDeficit(block, rule);
             else if (gate.copies != null) mixedDeficit(block, gate);
             for (var option : gate.costs.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (gate.copies == null && rule.blocked == null)
                     block.deficits.merge(new Funding<>(Map.of(option.getKey(), ONE), Map.of()), option.getValue(), BigInteger::min);
                 var need = rule.needs.get(option.getKey());
-                if (need != null) for (int id : need.substitutes) { budget.check(); block.substitutes.add(id); }
+                if (need != null) for (int id : need.substitutes) { budget.charge(1); block.substitutes.add(id); }
             }
         }
         for (var entry : blocks.entrySet()) {
@@ -467,7 +467,7 @@ final class CapturedStartupFeedback<K> {
     boolean rematch(BigInteger[] candidate) {
         boolean changed = false;
         for (var rule : rules) {
-            budget.check();
+            budget.charge(1);
             if (rule.blocked == null || rule.blocked.outside().isEmpty()) continue;
             changed |= rule.match.reassign(candidate);
         }
@@ -479,12 +479,12 @@ final class CapturedStartupFeedback<K> {
     private void jointDeficit(Block<K> block, Rule<K> rule) {
         var cut = rule.blocked;
         var scale = ONE;
-        for (var unit : cut.units().values()) { budget.check(); scale = scale.max(unit); }
+        for (var unit : cut.units().values()) { budget.charge(1); scale = scale.max(unit); }
         var gap = scale.multiply(cut.demand());
         var granted = ZERO;
         var gains = new LinkedHashMap<K, BigInteger>();
         for (var term : cut.units().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var weight = scale.subtract(ONE).divide(term.getValue()).add(ONE);
             gains.put(term.getKey(), weight);
             gap = gap.subtract(freeStock(rule, term.getKey()).multiply(weight));
@@ -493,7 +493,7 @@ final class CapturedStartupFeedback<K> {
         var caps = new LinkedHashMap<Integer, BigInteger>();
         var assigned = ZERO;
         for (int id : cut.outside()) {
-            budget.check();
+            budget.charge(1);
             caps.merge(id, scale, BigInteger::add);
             assigned = assigned.add(point[id]);
         }
@@ -505,7 +505,7 @@ final class CapturedStartupFeedback<K> {
         // rounding hides the violation in the weighted sum, at least one
         // integral stock capacity or the total boundary flow must increase.
         for (var term : cut.units().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var key = term.getKey();
             var initial = freeStock(rule, key);
             var paid = initial.add(pools.get(key).granted).divide(term.getValue());
@@ -524,10 +524,10 @@ final class CapturedStartupFeedback<K> {
         var caps = new LinkedHashMap<Integer, BigInteger>();
         var gap = gate.scale.multiply(gate.copies);
         for (var term : gate.parts.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var part = term.getValue();
             if (part.available.multiply(part.weight).compareTo(part.limit) > 0) {
-                for (int id : part.columns) { budget.check(); caps.put(id, gate.scale); }
+                for (int id : part.columns) { budget.charge(1); caps.put(id, gate.scale); }
             } else {
                 gap = gap.subtract(part.stock.multiply(part.weight));
                 gains.put(term.getKey(), part.weight);
@@ -547,16 +547,16 @@ final class CapturedStartupFeedback<K> {
         var openings = new LinkedHashMap<Integer, BigInteger>();
         int supplier = -1;
         BigInteger insufficient = null;
-        for (int id : block.substitutes) { budget.check(); openings.put(id, ONE); }
+        for (int id : block.substitutes) { budget.charge(1); openings.put(id, ONE); }
         for (var item : block.deficits.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var threshold = item.getValue();
             if (threshold.signum() <= 0) return false;
             var funding = new LinkedHashMap<>(item.getKey().marginals());
             for (var weight : item.getKey().gains().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 for (var term : resources.getOrDefault(weight.getKey(), Map.of()).entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int id = term.getKey();
                     if (term.getValue().signum() >= 0 || openings.containsKey(id)) continue;
                     var owner = owners.get(id);
@@ -573,7 +573,7 @@ final class CapturedStartupFeedback<K> {
             // redundant row must never restart the same integer search.
             var shortfall = threshold;
             for (var term : funding.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 shortfall = shortfall.subtract(term.getValue().multiply(point[term.getKey()]));
             }
             if (shortfall.signum() <= 0 || retained > budget.availableBytes()) return false;
@@ -602,7 +602,7 @@ final class CapturedStartupFeedback<K> {
 
     private int credit(Map<Integer, BigInteger> gains, BigInteger threshold) {
         int id = columns++;
-        gains.replaceAll((k, v) -> { budget.check(); return v.negate(); });
+        gains.replaceAll((k, v) -> { budget.charge(1); return v.negate(); });
         gains.put(id, threshold);
         rows.add(new ExactLinearProgram.Constraint(gains, ZERO));
         retained += 384L + 160L * gains.size();

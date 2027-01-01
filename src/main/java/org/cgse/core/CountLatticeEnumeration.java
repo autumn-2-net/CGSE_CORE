@@ -56,13 +56,12 @@ final class CountLatticeEnumeration implements AutoCloseable {
         if (complete) return true;
         long before = budget.threadTicks();
         try {
-            budget.checkpoint(); budget.check();
+            budget.checkpoint();
             if (residual == null) {
                 int n = point.length, d = basis.size();
                 residual = new ExactRational[n]; projections = new ExactRational[d];
                 values = new BigInteger[d];
                 for (int i = 0; i < n; i++) {
-                    budget.check();
                     var width = new ExactRational(upper[i].subtract(lower[i]), BigInteger.TWO);
                     radius = add(radius, multiply(width, width));
                     residual[i] = add(ExactRational.of(lower[i].subtract(point[i])), width);
@@ -73,7 +72,7 @@ final class CountLatticeEnumeration implements AutoCloseable {
                 int j = prepared++;
                 var projected = ExactRational.ZERO;
                 for (int i = 0; i < point.length; i++) {
-                    budget.check(); projected = add(projected, multiply(residual[i], ExactRational.of(basis.get(j)[i])));
+                    projected = add(projected, multiply(residual[i], ExactRational.of(basis.get(j)[i])));
                 }
                 for (int i = 0; i < j; i++) projected = subtract(projected, multiply(mu[j][i], projections[i]));
                 projections[j] = projected;
@@ -93,18 +92,18 @@ final class CountLatticeEnumeration implements AutoCloseable {
                 radiusValue = numeric(radius);
                 if (!Double.isFinite(radiusValue)) return complete = true;
                 for (int j = 0; j < d; j++) {
-                    budget.check();
+                    budget.charge(1);
                     projectedValues[j] = numeric(projections[j]); normValues[j] = numeric(norms[j]);
                     if (!Double.isFinite(projectedValues[j]) || !Double.isFinite(normValues[j]) || normValues[j] <= 0) return complete = true;
                     for (int k = 0; k < j; k++) {
-                        budget.check(); muValues[j][k] = numeric(mu[j][k]);
+                        budget.charge(1); muValues[j][k] = numeric(mu[j][k]);
                         if (!Double.isFinite(muValues[j][k])) return complete = true;
                     }
                 }
                 int n = point.length;
                 orthogonal = new double[d][n]; reach = new double[d][n]; offsets = new double[d + 1][n]; halfWidths = new double[n];
                 for (int i = 0; i < n; i++) {
-                    budget.check();
+                    budget.charge(1);
                     halfWidths[i] = upper[i].subtract(lower[i]).doubleValue() / 2;
                     offsets[d][i] = -numeric(residual[i]);
                     if (!Double.isFinite(halfWidths[i]) || !Double.isFinite(offsets[d][i])) return complete = true;
@@ -116,8 +115,8 @@ final class CountLatticeEnumeration implements AutoCloseable {
                 // Reconstruct B* from the current factors. Original Gram
                 // vectors may predate the parent's size reductions/swaps.
                 for (int i = 0; i < point.length; i++) {
-                    budget.check(); double value = basis.get(j)[i].doubleValue();
-                    for (int k = 0; k < j; k++) { budget.check(); value -= muValues[j][k] * orthogonal[k][i]; }
+                    budget.charge(1); double value = basis.get(j)[i].doubleValue();
+                    for (int k = 0; k < j; k++) { budget.charge(1); value -= muValues[j][k] * orthogonal[k][i]; }
                     orthogonal[j][i] = value;
                     reach[j][i] = (j == 0 ? 0 : reach[j - 1][i]) + value * value / normValues[j];
                     offsets[basis.size()][i] += projectedValues[j] * value;
@@ -133,12 +132,13 @@ final class CountLatticeEnumeration implements AutoCloseable {
             if (!entered) {
                 double center = projectedValues[level];
                 for (int k = level + 1; k < basis.size(); k++) {
-                    budget.check(); center -= muValues[k][level] * values[k].longValue();
+                    budget.charge(1); center -= muValues[k][level] * values[k].longValue();
                 }
                 if (!Double.isFinite(center) || Math.abs(center) > MAX_COORDINATE) return complete = true;
                 centerValues[level] = center; leftValues[level] = (long) Math.floor(center); rightValues[level] = leftValues[level] + 1;
                 entered = true;
             }
+            budget.charge(1);
             double a = centerValues[level] - leftValues[level], b = rightValues[level] - centerValues[level];
             double delta = Math.min(a, b), total = distances[level + 1] + delta * delta * normValues[level];
             if (!Double.isFinite(total) || total > radiusValue + 1e-9 * Math.max(1, radiusValue)) { level++; entered = true; return false; }
@@ -155,7 +155,7 @@ final class CountLatticeEnumeration implements AutoCloseable {
             // rejects sphere branches that cannot meet the original box,
             // before constructing all of their complete integer vectors.
             for (int i = 0; i < point.length; i++) {
-                budget.check();
+                budget.charge(1);
                 offsets[level][i] = offsets[level + 1][i] + coefficient * orthogonal[level][i];
                 double deficit = Math.max(0, Math.abs(offsets[level][i]) - halfWidths[i]);
                 boxDistance += deficit * deficit;
@@ -170,7 +170,7 @@ final class CountLatticeEnumeration implements AutoCloseable {
             var candidate = point.clone();
             for (int i = 0; i < point.length; i++) {
                 for (int j = 0; j < basis.size(); j++) {
-                    budget.check(); integer(candidate[i], values[j], basis.get(j)[i]);
+                    integer(candidate[i], values[j], basis.get(j)[i]);
                     candidate[i] = candidate[i].add(values[j].multiply(basis.get(j)[i]));
                 }
                 if (candidate[i].compareTo(lower[i]) < 0 || candidate[i].compareTo(upper[i]) > 0) return false;
@@ -178,7 +178,7 @@ final class CountLatticeEnumeration implements AutoCloseable {
             for (var row : rows) {
                 var sum = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
-                    budget.check(); integer(sum, term.getValue(), candidate[term.getKey()]);
+                    integer(sum, term.getValue(), candidate[term.getKey()]);
                     sum = sum.add(term.getValue().multiply(candidate[term.getKey()]));
                 }
                 if (sum.compareTo(row.upper()) > 0) return false;

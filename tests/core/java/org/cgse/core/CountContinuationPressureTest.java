@@ -117,7 +117,7 @@ public final class CountContinuationPressureTest {
                     try (var pending = pool.takePending()) {
                         check(pending == newer && !pool.hasPending(), "lost the last queued schedule");
                     }
-                    worker.submit(() -> { while (!leased.step()) b.check(); }).get(10, TimeUnit.SECONDS);
+                    worker.submit(() -> { while (!leased.step()) b.charge(1); }).get(10, TimeUnit.SECONDS);
                     check(leased.result() == CountSchedule.Result.WITNESS, "leased schedule failed to resume");
                     PlanVerifier.verify(new GraphPlan<>(N, 1, false, leased.witness(), rules, Map.of(0, 1L),
                             Map.of(), Map.of(), PlanningStatus.funded(), 0, 0));

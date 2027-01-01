@@ -172,7 +172,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
                 if (cursor.hasNext()) {
                     int entry = cursor.next();
                     if (phase != 0 && inactive != null && inactive.contains(entry)) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         continue;
                     }
                     var r = entries.get(entry).recipe();
@@ -202,7 +202,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
             } else if (suffix != null) insert(suffix.demand, suffix.entry, suffix.ordinal, scan, room);
             else if (batchedOnly) return end("batch_declined");
             else if (writing != null) {
-                budget.check();
+                budget.charge(1);
                 if (writing.next == null) return end(loans.isEmpty() ? "funded" : "refill");
                 path.add(new CapturedFlowAllocation.Variant(writing.entry, BigInteger.valueOf(writing.ordinal), BigInteger.ONE));
                 writing = writing.next;
@@ -215,12 +215,12 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
     }
 
     private boolean index(int index, CapturedRecipe<K> r) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (r.captureBounded()) return false;
         for (var input : r.inputs()) {
             if (input.multiplier() <= 0 || input.candidates().size() > 1 && input.multiplier() > 1 && r.mixed(input)) return false;
             for (var option : input.candidates()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var item = option.stack();
                 // A compulsory self-return with no stock and no other
                 // source cannot be the first firing supplying that tool.
@@ -243,7 +243,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
             }
         }
         for (var item : r.outputs()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (item.amount() <= 0 || !observe(item.what(), item.amount())) return false;
         }
         return true;
@@ -270,7 +270,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
         laneBits = Long.SIZE / keys.size();
         mask = (1L << (laneBits - 1)) - 1;
         for (int i = 0; i < keys.size(); i++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             int shift = laneBits * i;
             long bit = (mask + 1) << shift;
             guard |= bit;
@@ -303,14 +303,14 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
     }
 
     private boolean compile(int index, CapturedRecipe<K> r) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (!reserve(192L + r.structuralSize() * 32L)) return false;
         var a = new Action();
         a.entry = index;
         long radix = 1;
         columns++;
         for (var item : r.outputs()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             a.output += quantity(item.what(), item.amount());
             if (overflow || (a.output & guard) != 0) return false;
         }
@@ -322,7 +322,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
             long[] choices = n == 1 ? null : new long[n];
             long cheapest = Long.MAX_VALUE, options = 0;
             for (int j = 0; j < n; j++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var item = input.candidates().get(j).stack();
                 long cost = quantity(item.what(), item.amount() * input.multiplier());
                 a.inputs |= nonzero(cost);
@@ -431,12 +431,12 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
     // to reach a lane is safe even when actions share inputs.
     private void support() {
         if (funded != guard && scanning < actions.size()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             Action a = actions.get(scanning++);
             if ((a.useful & ~funded) == 0 || !covers(opening, a.fixed)) return;
             boolean fundedAction = covers(inventory, a.fixed);
             if (a.requires != null) for (long any : a.requires) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (any != 0 && (any & reached) == 0) return;
                 if (any != 0 && (any & funded) == 0) fundedAction = false;
             }

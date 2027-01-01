@@ -56,14 +56,14 @@ final class CountCutset {
             if (scoring) {
                 int id = live.nextSetBit(scan);
                 if (id < 0) return done = true;
-                budget.check();
+                budget.charge(1);
                 scan = id + 1;
                 int part = parts.label[id];
                 int remainder = parts.sizes[part - 1] - 1 - detached[id];
                 int outside = part == largestPart ? second : parts.largest;
                 largest[id] = Math.max(Math.max(largest[id], remainder), outside);
             } else if (node >= 0) {
-                budget.check();
+                budget.charge(1);
                 visit();
             } else {
                 root = live.nextSetBit(root + 1);

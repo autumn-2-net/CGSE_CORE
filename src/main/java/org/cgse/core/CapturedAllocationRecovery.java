@@ -48,7 +48,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
             long terms = 0;
             boolean uniform = true;
             for (var slot : allocation) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 terms += slot.size();
                 uniform &= slot.size() == 1;
             }
@@ -57,13 +57,13 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
             remaining = new BigInteger[allocation.size()];
             if (!uniform) position = new int[allocation.size()];
             for (int slot = 0; slot < allocation.size(); slot++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var input = recipe.inputs().get(slot);
                 var ids = uniform ? List.<Integer>of() : new ArrayList<Integer>();
                 var amounts = uniform ? List.<BigInteger>of() : new ArrayList<BigInteger>();
                 BigInteger total = BigInteger.ZERO;
                 for (var e : allocation.get(slot).entrySet()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (e.getKey() < 0 || e.getKey() >= input.candidates().size() || e.getValue().signum() < 0)
                         throw new IllegalArgumentException("Invalid integral candidate allocation");
                     if (e.getValue().signum() == 0) continue;
@@ -104,13 +104,13 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
             int anchor = -1;
             var paid = new LinkedHashMap<K, BigInteger>();
             for (int slot = 0; slot < candidates.size(); slot++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var input = recipe.inputs().get(slot);
                 var ids = candidates.get(slot);
                 var amounts = counts.get(slot);
                 int selected = 0;
                 for (int i = 0; i < ids.size(); i++) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var stack = input.candidates().get(ids.get(i)).stack();
                     var key = stack.what();
                     if (mixed(slot) && amounts.get(i).compareTo(BigInteger.valueOf(input.multiplier())) < 0)
@@ -144,7 +144,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
                 retry--;
             }
             for (int slot = anchor + 1; retry > 0 && slot < candidates.size(); slot++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var ids = candidates.get(slot);
                 if (retry < ids.size()) {
                     Collections.swap(ids, 0, retry);
@@ -164,13 +164,13 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
     void firstBatch(List<Map<Integer, Integer>> columns, Map<Integer, Long> copies) {
         if (done || copies.isEmpty()) return;
         for (int slot = 0; slot < candidates.size(); slot++) {
-            budget.check();
+            budget.charge(1);
             var ids = candidates.get(slot);
             if (ids.size() < 2 || columns.get(slot).isEmpty()) continue;
             var batch = new LinkedHashMap<Integer, Long>();
             var amounts = counts.get(slot);
             for (int j = 0; j < ids.size(); j++) {
-                budget.check();
+                budget.charge(1);
                 int id = ids.get(j);
                 var take = copies.get(columns.get(slot).get(id));
                 if (take == null) continue;
@@ -189,21 +189,21 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
     void prioritizeArrivals(Map<K, Integer> layers) {
         if (done) return;
         for (int i = 0; i < candidates.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var ids = candidates.get(i);
             if (ids.size() < 2) continue;
             var input = recipe.inputs().get(i);
             var values = counts.get(i);
             var order = new ArrayList<Integer>(ids.size());
-            for (int j = 0; j < ids.size(); j++) { budget.check(); order.add(j); }
+            for (int j = 0; j < ids.size(); j++) { budget.charge(1); order.add(j); }
             order.sort(java.util.Comparator.comparingInt(j -> {
-                budget.check();
+                budget.charge(1);
                 return layers.getOrDefault(input.candidates().get(ids.get(j)).stack().what(), 0);
             }));
             var reordered = new ArrayList<Integer>(ids.size());
             var amounts = new ArrayList<BigInteger>(ids.size());
             for (int j : order) {
-                budget.check();
+                budget.charge(1);
                 reordered.add(ids.get(j));
                 amounts.add(values.get(j));
             }
@@ -221,7 +221,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
         int width = candidates.get(anchor).size();
         long bytes = 256L + 256L * width + 64L * candidates.size();
         for (int slot = anchor; slot < candidates.size(); slot++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             int size = candidates.get(slot).size();
             if (size > 1 && size != width) return false;
             bytes += 32L * size;
@@ -233,14 +233,14 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
             var order = new int[candidates.size()][];
             boolean changed = false;
             for (int slot = anchor; slot < candidates.size(); slot++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var ids = candidates.get(slot);
                 if (ids.size() == 1) continue;
                 var input = recipe.inputs().get(slot);
                 var copies = BigInteger.valueOf(mixed(slot) ? input.multiplier() : 1);
                 order[slot] = new int[width];
                 for (int i = 0; i < width; i++) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var key = input.candidates().get(ids.get(i)).stack().what();
                     if (external.contains(key)) return false;
                     int source = -1;
@@ -265,12 +265,12 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
                 }
             }
             if (changed && apply) for (int slot = anchor + 1; slot < candidates.size(); slot++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (order[slot] == null) continue;
                 var ids = new ArrayList<Integer>(width);
                 var amounts = new ArrayList<BigInteger>(width);
                 for (int index : order[slot]) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     ids.add(candidates.get(slot).get(index - 1));
                     amounts.add(counts.get(slot).get(index - 1));
                 }
@@ -291,7 +291,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
         if (done || firings.equals(BigInteger.ONE)) return;
         int split = 0;
         for (var amounts : counts) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (amounts.size() > 1) split++;
         }
         if (split < 2) return;
@@ -303,7 +303,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
     private void sift(int slot, int i) {
         var list = counts.get(slot);
         while (i < list.size() / 2) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             int j = 2 * i + 1;
             if (j + 1 < list.size() && list.get(j).compareTo(list.get(j + 1)) < 0) j++;
             if (list.get(i).compareTo(list.get(j)) >= 0) return;
@@ -315,11 +315,11 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         long slots = 0;
         BigInteger batch = firings.subtract(decomposed);
         for (int slot = 0; slot < recipe.inputs().size(); slot++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (remaining[slot].signum() == 0) nextGroup(slot);
             slots += groups.get(slot).size();
             batch = batch.min(remaining[slot]);
@@ -335,7 +335,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
         }
         variants.merge(ordinal, batch, BigInteger::add);
         for (int slot = 0; slot < remaining.length; slot++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             remaining[slot] = remaining[slot].subtract(batch);
             if (align && counts.get(slot).size() > 1) {
                 // Only a pure group can span multiple firings. Return its
@@ -369,7 +369,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
         } else {
             runs = BigInteger.ONE;
             while (copies > 0) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 int at = nextCandidate(slot);
                 long take = amounts.get(at).min(BigInteger.valueOf(copies)).longValueExact();
                 group.put(candidates.get(slot).get(at), take);
@@ -383,7 +383,7 @@ final class CapturedAllocationRecovery<K> implements AutoCloseable {
     private int nextCandidate(int slot) {
         var amounts = counts.get(slot);
         while (position[slot] < amounts.size()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (amounts.get(position[slot]).signum() > 0) return position[slot];
             position[slot]++;
         }

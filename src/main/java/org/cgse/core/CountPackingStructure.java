@@ -212,7 +212,7 @@ final class CountPackingStructure implements AutoCloseable {
             do {
                 if (map == null && cursor < low.length) {
                     int i = cursor++;
-                    budget.check();
+                    budget.charge(1);
                     if (low[i] == null || high[i] == null || low[i].signum() < 0 ||
                             low[i].compareTo(high[i]) > 0) return true;
                     long limbs = words(high[i].bitLength());
@@ -302,7 +302,7 @@ final class CountPackingStructure implements AutoCloseable {
             long min = 0, max = 0, negative = 0, positive = 0;
             int folded = 0;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = term.getKey(), column = map[id];
                 var a = term.getValue();
                 if (low[id].signum() != 0) {
@@ -659,7 +659,7 @@ final class CountPackingStructure implements AutoCloseable {
         var terms = new TreeMap<Integer, BigInteger>(); var bound = BigInteger.ZERO;
         for (var parent : parents.entrySet()) {
             var row = rows.get(parent.getKey()); var weight = parent.getValue();
-            budget.check(); bound = bound.add(row.upper().multiply(weight));
+            budget.charge(1); bound = bound.add(row.upper().multiply(weight));
             for (var term : row.terms().entrySet()) {
                 budget.operation(PlanningBudget.Operation.INTEGER, Math.max(term.getValue().bitLength(), weight.bitLength()));
                 terms.merge(term.getKey(), term.getValue().multiply(weight), BigInteger::add);
@@ -667,9 +667,9 @@ final class CountPackingStructure implements AutoCloseable {
         }
         terms.values().removeIf(value -> value.signum() == 0);
         var gcd = BigInteger.ZERO;
-        for (var a : terms.values()) { budget.check(); gcd = gcd.gcd(a); }
+        for (var a : terms.values()) { budget.charge(1); gcd = gcd.gcd(a); }
         var divisor = gcd.signum() == 0 ? BigInteger.ONE : gcd;
-        terms.replaceAll((id, a) -> { budget.check(); return a.divide(divisor); });
+        terms.replaceAll((id, a) -> { budget.charge(1); return a.divide(divisor); });
         var qr = bound.divideAndRemainder(divisor);
         var upper = qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
         return new CountLpLearning.Cut(new ExactLinearProgram.Constraint(terms, upper), parents, divisor);
@@ -680,7 +680,7 @@ final class CountPackingStructure implements AutoCloseable {
     boolean accepts(BigInteger[] candidate) {
         if (candidate.length != lower.length) return false;
         for (int i = 0; i < candidate.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (candidate[i].compareTo(lower[i]) < 0 || candidate[i].compareTo(upper[i]) > 0) return false;
         }
         for (var row : rows) {

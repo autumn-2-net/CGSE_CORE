@@ -80,8 +80,8 @@ public final class GraphSelectionKeyTest {
         }
         for (boolean cancel : List.of(true, false)) {
             var b = new PlanningBudget(0, 1, 1, 0, 1, () -> false, System::nanoTime);
-            b.check();
-            b.compilationCheck();
+            b.charge(1);
+            b.compilationCharge(1);
             long used = b.threadTicks();
             var route = new AnytimeQueue.Route(new AnytimeQueue(b).add("read"), null);
             try (var work = begin(c, field, b)) {

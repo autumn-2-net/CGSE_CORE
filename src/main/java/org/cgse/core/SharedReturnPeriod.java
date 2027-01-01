@@ -54,7 +54,7 @@ final class SharedReturnPeriod<K> {
         this.external = external;
         this.budget = budget;
         purchases = new PriorityQueue<>((a, b) -> {
-            budget.check();
+            budget.charge(1);
             int order = Long.compare(b.returns, a.returns);
             return order != 0 ? order : a.recipe.compareTo(b.recipe);
         });
@@ -118,7 +118,7 @@ final class SharedReturnPeriod<K> {
         if (count > (cost - 1) / value) return false;
         var runs = ZERO;
         for (var port : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K k = port.getKey();
             if (k.equals(returned)) continue;
             if (consumed.contains(k) || external.contains(k)) return false;

@@ -65,7 +65,7 @@ final class SourceExplanation<K> implements AutoCloseable {
             if (conflict != null && conflict.assumptions().isEmpty()) return finish(Map.of());
         }
         if (cursor < model.recipes.size()) {
-            budget.check();
+            budget.charge(1);
             var recipe = model.recipes.get(cursor);
             if (!graph.recipes().containsKey(recipe.id())) {
                 if (conflict == null) assumptions.add(CountConflict.bound(cursor, BigInteger.ZERO, false));

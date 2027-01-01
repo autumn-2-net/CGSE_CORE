@@ -38,7 +38,7 @@ final class CountSplitTrail implements AutoCloseable {
             return true;
         }
         while (depth > 0) {
-            budget.check();
+            budget.charge(1);
             int i = --depth;
             var last = path.get(i);
             if (last.count.signum() > 0) {

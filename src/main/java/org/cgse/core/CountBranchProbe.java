@@ -44,7 +44,7 @@ final class CountBranchProbe implements AutoCloseable {
         parentObjective = ExactRational.ZERO;
         try {
             for (int i = 0; i < point.length; i++) {
-                budget.check();
+                budget.charge(1);
                 parentObjective = parentObjective.add(point[i].multiply(ExactRational.of(value[i])));
             }
             return this;
@@ -97,7 +97,7 @@ final class CountBranchProbe implements AutoCloseable {
         if (cursor == candidates.size()) return finish();
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.charge(1);
             int id = candidates.get(cursor);
             if (strong != null) {
                 if (!strong.step()) return false;
@@ -112,7 +112,7 @@ final class CountBranchProbe implements AutoCloseable {
                     if (counts != null) return finish();
                     ExactRational value = ExactRational.ZERO;
                     for (int i = 0; i < candidate.length; i++) {
-                        budget.check();
+                        budget.charge(1);
                         value = value.add(candidate[i].multiply(ExactRational.of(objective[i])));
                     }
                     ExactRational delta = parentObjective.subtract(value);
@@ -161,7 +161,7 @@ final class CountBranchProbe implements AutoCloseable {
             double gain = 0;
             BigInteger[] low = propagating.lowerBounds(), high = propagating.upperBounds();
             for (int i = 0; i < lower.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (low[i].compareTo(lower[i]) > 0) gain++;
                 if (high[i] != null && (upper[i] == null || high[i].compareTo(upper[i]) < 0)) gain++;
                 if (!lower[i].equals(upper[i]) && low[i].equals(high[i])) gain += 2;
@@ -242,7 +242,7 @@ final class CountBranchProbe implements AutoCloseable {
                 var recipe = model.recipes.get(i);
                 int node = resources + i;
                 for (K key : recipe.inputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     Integer id = model.ids.get(key);
                     if (id != null) {
                         edges.get(id).add(node);
@@ -250,7 +250,7 @@ final class CountBranchProbe implements AutoCloseable {
                     }
                 }
                 for (K key : recipe.outputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     Integer id = model.ids.get(key);
                     if (id != null) {
                         edges.get(node).add(id);
@@ -262,7 +262,7 @@ final class CountBranchProbe implements AutoCloseable {
             for (int i = 0; i < size; i++) if (incoming[i] == 0) ready.addLast(i);
             int visited = 0;
             while (!ready.isEmpty()) {
-                budget.check();
+                budget.charge(1);
                 visited++;
                 for (int next : edges.get(ready.removeFirst())) if (--incoming[next] == 0) ready.addLast(next);
             }

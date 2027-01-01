@@ -1609,7 +1609,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             int weight = knownChoices.size();
             for (var conflict : knownChoices) {
                 for (var row : conflict.assumptions()) {
-                    budget.check();
+                    budget.charge(1);
                     if (row.terms().containsKey(id)) activity += weight;
                 }
                 weight--;
@@ -1633,7 +1633,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // Cheap decision bounds can reuse a learned core before rebuilding
         // propagation or simplex. General assumptions remain in the full model.
         for (var row : current) {
-            budget.check();
+            budget.charge(1);
             if (row.terms().size() != 1) continue;
             var term = row.terms().entrySet().iterator().next();
             int id = term.getKey();
@@ -1925,39 +1925,18 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         var rows = reduction.rows();
         var otherRows = other.reduction.rows();
         if (rows.size() != otherRows.size()) return false;
-        // Bounds accessors clone their arrays; this optional comparison owns
-        // that temporary storage and declines when it does not fit.
-        long bytes = 256L + 64L * reduction.variables();
-        if (!budget.tryReserve(bytes)) return false;
-        try {
-            for (int i = 0; i < model.recipes.size(); i++) {
-                budget.check();
-                budget.check();
-                budget.check();
+        if (!reduction.sameDomain(other.reduction, budget)) return false;
+        for (int r = 0; r < rows.size(); r++) {
+            budget.charge(1);
+            var row = rows.get(r);
+            var next = otherRows.get(r);
+            if (!row.upper().equals(next.upper()) || row.terms().size() != next.terms().size()) return false;
+            for (var term : row.terms().entrySet()) {
+                budget.charge(1);
+                if (!term.getValue().equals(next.terms().get(term.getKey()))) return false;
             }
-            if (!reduction.sameCoordinates(other.reduction)) return false;
-            var low = reduction.lower();
-            var high = reduction.upper();
-            var otherLow = other.reduction.lower();
-            var otherHigh = other.reduction.upper();
-            for (int i = 0; i < low.length; i++) {
-                budget.check();
-                if (!low[i].equals(otherLow[i]) || !Objects.equals(high[i], otherHigh[i])) return false;
-            }
-            for (int r = 0; r < rows.size(); r++) {
-                budget.check();
-                var row = rows.get(r);
-                var next = otherRows.get(r);
-                if (!row.upper().equals(next.upper()) || row.terms().size() != next.terms().size()) return false;
-                for (var term : row.terms().entrySet()) {
-                    budget.check();
-                    if (!term.getValue().equals(next.terms().get(term.getKey()))) return false;
-                }
-            }
-            return true;
-        } finally {
-            budget.release(bytes);
         }
+        return true;
     }
 
     void releaseWorkspace() {
@@ -2198,7 +2177,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (weight.signum() == 0) continue;
             upper = upper.add(linearConstraints.get(i).upper().multiply(weight));
             for (var term : linearConstraints.get(i).terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 terms.merge(term.getKey(), term.getValue().multiply(weight), BigInteger::add);
             }
         }

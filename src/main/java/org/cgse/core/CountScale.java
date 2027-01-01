@@ -43,7 +43,7 @@ final class CountScale implements CountCursor {
         BigInteger divisor = BigInteger.ZERO, negative = BigInteger.ZERO, positive = BigInteger.ZERO;
         BigInteger coupledNegative = BigInteger.ZERO, coupledPositive = BigInteger.ZERO;
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             if (row.terms().isEmpty()) continue;
             divisor = divisor.gcd(row.upper());
             if (row.upper().signum() < 0) negative = negative.gcd(row.upper());
@@ -75,7 +75,7 @@ final class CountScale implements CountCursor {
         if (divisor.equals(BigInteger.ONE)) return;
         BigInteger bounded = divisor;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             bounded = bounded.gcd(lower[i]);
             if (upper[i] != null) bounded = bounded.gcd(upper[i]);
         }
@@ -96,7 +96,7 @@ final class CountScale implements CountCursor {
         if (divisor.bitLength() >= 16) return true;
         int free = 0, narrowed = 0;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (upper[i] == null) { free++; continue; }
             BigInteger width = upper[i].subtract(lower[i]);
             if (width.signum() == 0) continue;
@@ -123,14 +123,14 @@ final class CountScale implements CountCursor {
     private boolean begin() {
         var reduced = new ArrayList<ExactLinearProgram.Constraint>();
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             if (row.terms().isEmpty()) {
                 if (row.upper().signum() < 0) return false;
             } else reduced.add(new ExactLinearProgram.Constraint(row.terms(), IntegerBounds.floor(row.upper(), scale)));
         }
         BigInteger[] lo = new BigInteger[lower.length], hi = new BigInteger[upper.length];
         for (int i = 0; i < lo.length; i++) {
-            budget.check();
+            budget.charge(1);
             lo[i] = IntegerBounds.floor(lower[i].negate(), scale).negate();
             if (upper[i] != null) hi[i] = IntegerBounds.floor(upper[i], scale);
             if (hi[i] != null && lo[i].compareTo(hi[i]) > 0) return false;
@@ -163,13 +163,13 @@ final class CountScale implements CountCursor {
             for (int i = 0; i < value.length; i++) value[i] = value[i].multiply(scale);
             boolean valid = true;
             for (int i = 0; i < value.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (value[i].compareTo(lower[i]) < 0 || upper[i] != null && value[i].compareTo(upper[i]) > 0) valid = false;
             }
             for (var row : rows) {
                 BigInteger total = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     total = total.add(value[term.getKey()].multiply(term.getValue()));
                 }
                 if (total.compareTo(row.upper()) > 0) valid = false;

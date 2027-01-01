@@ -77,7 +77,7 @@ final class IncumbentOrder<K> implements AutoCloseable {
         // A failed balance declines this ordering only.
         do {
             if (pendingGoals.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 if (!record(pendingGoals.next(), BigInteger.ZERO)) return true;
             } else if (ports != null && ports.hasNext()) {
                 var e = ports.next();
@@ -87,7 +87,7 @@ final class IncumbentOrder<K> implements AutoCloseable {
                 multiplier = vector[active.size() - 1];
                 ports = active.get(active.size() - 1).outputs().entrySet().iterator();
             } else if (counts.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var e = counts.next();
                 var recipe = bindings.get(e.getKey());
                 if (recipe == null || e.getValue().signum() <= 0) return true;
@@ -98,7 +98,7 @@ final class IncumbentOrder<K> implements AutoCloseable {
             } else if (balances == null) {
                 balances = net.entrySet().iterator();
             } else if (balances.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var e = balances.next();
                 var key = e.getKey();
                 if (!external.contains(key) && opening.getOrDefault(key, BigInteger.ZERO).add(e.getValue())

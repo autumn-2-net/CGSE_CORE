@@ -74,7 +74,7 @@ public final class BalancedPacketBudgetTest {
             try {
                 while (!packet.step()) {
                     if (packet.proposal != null) throw new AssertionError("Published a prefix");
-                    if (interleave) b.check();
+                    if (interleave) b.charge(1);
                 }
                 if (!expected) throw new AssertionError("Exceeded shared budget");
                 paid(packet);

@@ -36,7 +36,7 @@ final class CountGroups implements CountCursor.Learning {
 
     @Override public boolean step() {
         if (complete) return true;
-        budget.check();
+        budget.charge(1);
         if (!prepared) {
             prepared = true;
             if (!prepare()) {
@@ -64,7 +64,7 @@ final class CountGroups implements CountCursor.Learning {
             for (var group : family.groups) {
                 BigInteger capacity = group.capacity;
                 for (int option = 0; option < left.length; option++) {
-                    budget.check();
+                    budget.charge(1);
                     BigInteger used = left[option].min(capacity);
                     lifted[group.variables[option]] = used;
                     left[option] = left[option].subtract(used);
@@ -79,7 +79,7 @@ final class CountGroups implements CountCursor.Learning {
         for (var row : original) {
             BigInteger sum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 sum = sum.add(term.getValue().multiply(lifted[term.getKey()]));
             }
             if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Group lifting violates original row");
@@ -107,7 +107,7 @@ final class CountGroups implements CountCursor.Learning {
         for (int r = 0; r < original.size(); r++) rows.put(original.get(r).terms(), r);
         BitSet taken = new BitSet();
         for (int r = 0; r < original.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var row = original.get(r);
             if (row.terms().size() < 2 || row.terms().size() > 8 || row.upper().signum() <= 0 ||
                     row.terms().entrySet().stream().anyMatch(e -> !e.getValue().equals(BigInteger.ONE) || taken.get(e.getKey()) ||
@@ -143,7 +143,7 @@ final class CountGroups implements CountCursor.Learning {
             for (int id : group.variables) {
                 List<BigInteger> column = new ArrayList<>();
                 for (int r = 0; r < original.size(); r++) if (!internal.containsKey(r) && !domainRows.get(r)) {
-                    budget.check();
+                    budget.charge(1);
                     column.add(original.get(r).terms().getOrDefault(id, BigInteger.ZERO));
                 }
                 columns.put(id, column);
@@ -186,7 +186,7 @@ final class CountGroups implements CountCursor.Learning {
         }
         var projected = new ArrayList<ExactLinearProgram.Constraint>();
         for (int r = 0; r < original.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var row = original.get(r);
             if (row.terms().keySet().stream().anyMatch(merged::get) && (internal.containsKey(r) || domainRows.get(r))) continue;
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();

@@ -36,7 +36,7 @@ final class CountReachability<K> implements AutoCloseable {
             var lot = BigInteger.ZERO;
             boolean conserved = true;
             for (var recipe : model.recipes) {
-                model.budget.check();
+                model.budget.charge(1);
                 if (recipe.batchSensitiveInputs()) return false;
                 var net = BigInteger.ZERO;
                 for (var key : recipe.inputs().keySet()) {
@@ -65,7 +65,7 @@ final class CountReachability<K> implements AutoCloseable {
             if (moving.isEmpty()) return true;
             var population = BigInteger.ZERO;
             for (var key : moving) {
-                model.budget.check();
+                model.budget.charge(1);
                 population = population.add(PlanningInventory.exactAmount(model.stock, key).divide(lot));
             }
             var capacity = BigInteger.valueOf(capacity(model, model.keys.size()));
@@ -109,7 +109,7 @@ final class CountReachability<K> implements AutoCloseable {
             }
             int finite = 0;
             for (var key : model.keys) {
-                model.budget.check();
+                model.budget.charge(1);
                 if (!model.external.contains(key)) finite++;
             }
             // A base resource can only decrease by multiples of its input
@@ -119,7 +119,7 @@ final class CountReachability<K> implements AutoCloseable {
             // every produced/consumed material and every original recipe.
             long capacity = capacity(model, finite);
             for (var entry : consumed.entrySet()) {
-                model.budget.check();
+                model.budget.charge(1);
                 var key = entry.getKey();
                 if (model.external.contains(key) || produced.contains(key) || model.goal(key).signum() > 0) continue;
                 var levels = PlanningInventory.exactAmount(model.stock, key).divide(entry.getValue()).add(BigInteger.ONE);
@@ -133,7 +133,7 @@ final class CountReachability<K> implements AutoCloseable {
             var initial = new ArrayList<BigInteger>();
             var goal = new ArrayList<BigInteger>();
             for (var key : model.keys) {
-                model.budget.check();
+                model.budget.charge(1);
                 // A relaxed negative is sound. Positive proposals still
                 // require the original stock and all physical constraints.
                 if (model.external.contains(key)) continue;
@@ -190,7 +190,7 @@ final class CountReachability<K> implements AutoCloseable {
             if (model.budget.yieldRequested()) return false;
         }
         while (column < counts.length) {
-            model.budget.check();
+            model.budget.charge(1);
             counts[column] = values.getOrDefault(model.recipes.get(column).id(), BigInteger.ZERO);
             column++;
             if (model.budget.yieldRequested()) return false;

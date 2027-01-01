@@ -90,7 +90,7 @@ final class GraphOutputView<K> implements AutoCloseable {
                 sources = null;
                 return ordered = true;
             }
-            budget.check();
+            budget.charge(1);
             var producer = sources.next();
             if (excluded.contains(producer.id()) || producer == selected.get(target)) return false;
             scoringSource = producer;

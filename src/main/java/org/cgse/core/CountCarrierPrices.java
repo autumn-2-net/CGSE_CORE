@@ -63,7 +63,7 @@ final class CountCarrierPrices {
         boolean step(PlanningBudget b) {
             if (prices == null || prices.length != rows.size() || lo.length != hi.length) return true;
             if (row < rows.size()) {
-                b.check();
+                b.charge(1);
                 int i = row++;
                 var p = prices[i];
                 if (p == null || p.signum() < 0) return true;
@@ -86,7 +86,7 @@ final class CountCarrierPrices {
             }
             if (positive.isEmpty()) return true;
             if (column < g.length) {
-                b.check();
+                b.charge(1);
                 int j = column++;
                 if (lo[j] == null || hi[j] != null && lo[j].compareTo(hi[j]) > 0) return true;
                 if (g[j].signum() == 0) return false;
@@ -135,7 +135,7 @@ final class CountCarrierPrices {
             if (row < rows.size()) {
                 int i = row++;
                 var terms = rows.get(i).terms();
-                b.check();
+                b.charge(1);
                 if (required != null && !required.tight(i) || terms.isEmpty()) {
                     eliminated[i] = true;
                     return false;
@@ -245,7 +245,7 @@ final class CountCarrierPrices {
                 }
                 return false;
             }
-            b.check();
+            b.charge(1);
             if (edge != null && edge.hasNext()) {
                 int j = edge.next();
                 int other = negative[j] == row ? positive[j] : negative[j];

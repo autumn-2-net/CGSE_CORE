@@ -350,7 +350,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             String id = model.recipes.get(i).id();
             Map<String, BigInteger> counts = programs.containsKey(id) ? PlanCountComputation.of(programs.get(id)) : Map.of(id, BigInteger.ONE);
             for (var entry : counts.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 Integer position = positions.get(entry.getKey());
                 if (position == null) throw new IllegalArgumentException("Unmapped program recipe " + entry.getKey());
                 terms.get(position).put(i, entry.getValue());

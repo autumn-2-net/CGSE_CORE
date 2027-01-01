@@ -36,7 +36,7 @@ public final class HistoricalCountViewsTest {
         var budget = new PlanningBudget(0, 10000, 1 << 20, () -> cancelled[0], System::nanoTime);
         for (int i = 0; i < 64; i++) budget.operation(PlanningBudget.Operation.SCAN, 0);
         if (budget.nodes() != 16) throw new AssertionError("fractional deterministic work");
-        for (int i = 0; i < 10; i++) budget.check();
+        for (int i = 0; i < 10; i++) budget.charge(1);
         if (budget.nodes() != 26) throw new AssertionError("generic accounting");
         long start = budget.threadTicks();
         budget.operation(PlanningBudget.Operation.RATIONAL, 256);

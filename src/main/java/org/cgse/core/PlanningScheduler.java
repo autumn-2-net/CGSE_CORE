@@ -251,24 +251,6 @@ public final class PlanningScheduler implements AutoCloseable {
             return new Slice(owner, account, visit);
         }
 
-        /** At least one bounded operation per slice; no tick gate or artificial sleep. */
-        public boolean next() {
-            return next(false);
-        }
-
-        public boolean nextCompilation() {
-            return next(true);
-        }
-
-        /** The work charges its own step; only check cancellation and slice fairness here. */
-        public boolean nextUncharged() {
-            return next(false, false);
-        }
-
-        private boolean next(boolean compilation) {
-            return next(compilation, true);
-        }
-
         // A ticket may finish before its cancellation listener runs. An
         // independent stage may also outlive cancellation of the admission
         // account. Check both before taking more work on any partition.
@@ -286,15 +268,14 @@ public final class PlanningScheduler implements AutoCloseable {
                 throw new java.util.concurrent.CancellationException();
         }
 
-        private boolean next(boolean compilation, boolean charge) {
+        /** Admit one step without billing the caller for scheduling it. */
+        public boolean nextUncharged() {
             // An advance can perform many charged arithmetic operations. Count
             // their deterministic effort as well as continuation calls, so one
             // expensive order yields even before its wall-time slice expires.
             if (visit.finished()) return false;
             checkOwner();
-            if (!charge) account.checkpoint();
-            else if (compilation) account.compilationCheck();
-            else account.check();
+            account.checkpoint();
             visit.admitted();
             return true;
         }
@@ -679,6 +660,7 @@ public final class PlanningScheduler implements AutoCloseable {
             for (;;) {
                 int before = visit.admissions();
                 var transition = work.resume(slice);
+                visit.resumed(transition.state());
                 if (transition.state() == TaskState.WAITING) slice.checkContinuation();
                 if (transition.state() != TaskState.RUNNABLE) return transition;
                 // An atomic state change may not have needed a work permit.

@@ -31,11 +31,11 @@ final class RefillRepeatSizing<K> {
         budget.checkpoint();
         if (done) return true;
         do {
-            budget.check();
             if (!keys.hasNext()) {
                 result = ceiling == null ? plateau : plateau.min(ceiling);
                 done = true; return true;
             }
+            budget.charge(1);
             K key = keys.next();
             if (external.contains(key)) continue;
             BigInteger available = ignoreTargetStock && key.equals(plan.target()) ? BigInteger.ZERO : PlanningInventory.exactAmount(stock, key);

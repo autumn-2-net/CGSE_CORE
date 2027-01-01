@@ -139,15 +139,16 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     }
 
     private boolean discover() {
-        budget.check();
         if (discovering == null || !discovering.hasNext()) {
             discovering = null;
             if (!frontier.isEmpty()) {
+                budget.charge(1);
                 var key = frontier.removeFirst();
                 if (!seeded(key) || force && target.equals(key)) discovering = compiler.producers(key).iterator();
             }
             return false;
         }
+        budget.charge(1);
         var source = discovering.next();
         if (seen.contains(source.id())) return false;
         if (!temporary(128)) return finish();
@@ -161,7 +162,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private boolean discoverInputs() {
         boolean resumed = inputs.key != null;
         while (inputs.hasNext()) {
-            budget.check();
+            budget.charge(1);
             inputs.next();
             K input = inputs.key;
             if (!visited.contains(input) && !seeded(input)) {
@@ -398,7 +399,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
                 throw new IllegalStateException("Inactive score or unavailable ranking");
             boolean resumed = inputs.key != null;
             while (inputs.hasNext()) {
-                ranking.budget.check();
+                ranking.budget.charge(1);
                 inputs.next();
                 K k = inputs.key;
                 var label = ranking.labels.get(k);

@@ -75,7 +75,7 @@ final class RegionCounts<K> implements AutoCloseable {
     }
 
     private boolean advance() {
-        budget.check();
+        budget.checkpoint();
         if (complete) return true;
         if (model == null) {
             if (building == null) building = new RecipeCountModel.Region<>(recipes, goals, stock, external, budget);
@@ -111,7 +111,7 @@ final class RegionCounts<K> implements AutoCloseable {
                 // hand. The enclosing graph computes the actual prefix bill.
                 Map<K, BigInteger> trial = new LinkedHashMap<>();
                 for (K key : model.keys) {
-                    budget.check();
+                    budget.charge(1);
                     trial.put(key, PlanningInventory.exactAmount(stock, key).add(topUp.getOrDefault(key, BigInteger.ZERO)));
                 }
                 model.close();
@@ -126,7 +126,7 @@ final class RegionCounts<K> implements AutoCloseable {
             for (var row : model.constraints) {
                 BigInteger sum = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     sum = sum.add(term.getValue().multiply(counts[term.getKey()]));
                 }
                 if (sum.compareTo(row.upper()) > 0) {
@@ -316,7 +316,7 @@ final class RegionCounts<K> implements AutoCloseable {
     private boolean needsTurnover() {
         boolean fresh = false, unpaid = result == null;
         for (int i = 0; i < model.rowKeys.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var key = model.rowKeys.get(i);
             var held = PlanningInventory.exactAmount(stock, key);
             var debt = model.goal(key).subtract(held);
@@ -407,7 +407,7 @@ final class RegionCounts<K> implements AutoCloseable {
             var copies = BigInteger.ZERO;
             var delivered = BigInteger.ZERO;
             for (var key : model.rowKeys) {
-                budget.check();
+                budget.charge(1);
                 var held = PlanningInventory.exactAmount(stock, key);
                 if (summary.required(key).compareTo(held) > 0 || summary.delta(key).signum() < 0) return true;
                 var debt = model.goal(key).subtract(held);
@@ -450,7 +450,7 @@ final class RegionCounts<K> implements AutoCloseable {
         Map<K, Long> seeds = new LinkedHashMap<>();
         if (preserve) for (K key : model.keys) if (!model.external.contains(key) &&
                 summary.delta(key).signum() >= 0 && summary.required(key).signum() > 0) {
-                    budget.check();
+                    budget.charge(1);
                     if (summary.required(key).compareTo(ExactAmounts.LONG_MAX) > 0) return null;
                     seeds.put(key, summary.required(key).longValueExact());
                 }

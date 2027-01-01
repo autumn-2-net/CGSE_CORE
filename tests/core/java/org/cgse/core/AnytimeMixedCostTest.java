@@ -41,7 +41,7 @@ public final class AnytimeMixedCostTest {
                 if (selected != family) {
                     spent[2]++;
                     total++;
-                    b.check();
+                    b.charge(1);
                     continue;
                 }
                 if (focus != 0) owner.focus(focus);

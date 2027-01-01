@@ -138,7 +138,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 }
                 // The relaxed count row can omit a per-push debit entirely.
                 while (pricedInput != null && priceCursor < model.recipes.size()) {
-                    budget.check();
+                    budget.charge(1);
                     if (model.recipes.get(priceCursor++).configurationInputs().containsKey(pricedInput)) pricedInput = null;
                     if (budget.yieldRequested()) return false;
                 }
@@ -162,7 +162,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                         if (!checkOpenings()) return false;
                         if (openingBlocked) return finish();
                     }
-                    budget.check(); int index = startupCursor++;
+                    budget.charge(1); int index = startupCursor++;
                     if (inaccessible) {
                         if (!budget.tryReserve(256)) return finish();
                         memory += 256;
@@ -222,7 +222,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 } else if (originalComponents == null) {
                     originalComponents = topology.result();
                     for (int i = 0; i < counts.length; i++) {
-                        budget.check();
+                        budget.charge(1);
                         if (counts[i].signum() > 0) recipeComponents.set(originalComponents[i]);
                     }
                     phase = 2;
@@ -281,7 +281,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
      * returns, so this also applies to a sibling using the same rows. */
     private boolean checkOpenings() {
         do {
-            budget.check();
+            budget.charge(1);
             if (openingTerms == null) {
                 if (openingRow == model.constraints.size()) return true;
                 var row = model.constraints.get(openingRow++);
@@ -316,7 +316,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         if (floors == null || sourceOrder.size() != model.recipes.size()) return project();
         var seed = new BigInteger[sourceOrder.size()];
         for (int i = 0; i < seed.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (!sourceOrder.get(i).id().equals(model.recipes.get(i).id())) return restartProjection();
             seed[i] = floors.proposal(i);
         }
@@ -374,7 +374,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     }
 
     private void retainCyclicStock(int index) {
-        budget.check();
+        budget.charge(1);
         K key = model.rowKeys.get(index);
         int component = topology.component(key);
         if (component < 0 || !recipeComponents.get(component) || external.contains(key)) return;
@@ -383,7 +383,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         var constraint = model.constraints.get(index);
         BigInteger spent = BigInteger.ZERO;
         for (var term : constraint.terms().entrySet()) {
-            budget.check(); spent = spent.add(term.getValue().multiply(counts[term.getKey()]));
+            budget.charge(1); spent = spent.add(term.getValue().multiply(counts[term.getKey()]));
         }
         if (spent.signum() <= 0) return;
         BigInteger goal = target.equals(key) ? available.add(BigInteger.valueOf(amount)) : available;
@@ -459,7 +459,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         for (var loan : startupLoans.entrySet()) {
             int index = -1;
             for (int i = 0; i < model.rowKeys.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 if (model.rowKeys.get(i).equals(loan.getKey())) { index = i; break; }
             }
             if (index < 0) return fromFloors ? restartProjection() : finish();

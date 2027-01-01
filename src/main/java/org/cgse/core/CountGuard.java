@@ -20,7 +20,7 @@ record CountGuard(int recipe, ExactLinearProgram.Constraint required) {
     static boolean exceeds(ExactLinearProgram.Constraint required, ExactRational[] point, PlanningBudget budget) {
         ExactRational value = ExactRational.ZERO;
         for (var term : required.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             value = value.add(point[term.getKey()].multiply(ExactRational.of(term.getValue())));
         }
         return value.compareTo(ExactRational.of(required.upper())) > 0;

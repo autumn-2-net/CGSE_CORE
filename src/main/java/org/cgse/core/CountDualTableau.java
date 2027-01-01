@@ -918,7 +918,8 @@ final class CountDualTableau implements AutoCloseable {
                 phase = Phase.DONE;
                 break;
             }
-            budget.check();
+            if (phase != Phase.CHOOSE) budget.charge(1);
+            else budget.checkpoint();
             switch (phase) {
                 case BUILD, NORMALIZE -> normalize();
                 case PROPAGATE -> propagate();
@@ -959,6 +960,7 @@ final class CountDualTableau implements AutoCloseable {
                             return false;
                         }
                     }
+                    budget.charge(1);
                     choose();
                 }
                 case LEAVING -> leaving();
@@ -967,7 +969,7 @@ final class CountDualTableau implements AutoCloseable {
                 case CUT -> cut();
                 case TRAP -> trap();
                 case DEBIT -> debit();
-                case CHECK -> check();
+                case CHECK -> checkObjective();
                 case PRIMAL -> primal();
                 case RATIO -> ratio();
                 case TRANSLATE -> translate();
@@ -1357,7 +1359,7 @@ final class CountDualTableau implements AutoCloseable {
         }
     }
 
-    private void check() {
+    private void checkObjective() {
         var objective = basis.get(goal);
         if (objective == null || objective.rhs.compareTo(threshold.multiply(objective.divisor)) <= 0) {
             phase = Phase.DONE;

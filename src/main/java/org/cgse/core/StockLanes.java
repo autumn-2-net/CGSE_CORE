@@ -54,7 +54,7 @@ final class StockLanes<K> {
     boolean encodeStock(Map<K, Demand> keys, K target, long amount, int size, BigInteger limit) {
         int shift = 0;
         for (var entry : keys.entrySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var key = entry.getKey();
             var span = entry.getValue();
             var have = PlanningInventory.exactAmount(stock, key).divide(BigInteger.valueOf(span.unit));
@@ -64,7 +64,7 @@ final class StockLanes<K> {
             if (limit != null && span.maxGain > 0) {
                 // At most limit further firings. Every change is divisible
                 // by this lane's gcd, even when a key is returned.
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var gain = BigInteger.valueOf(span.maxGain / span.unit);
                 width = Math.max(width, have.add(limit.multiply(gain)).bitLength());
             }
@@ -87,14 +87,14 @@ final class StockLanes<K> {
         int bits = width(keys.size());
         if (bits == 0 || external.contains(target)) return false;
         for (var key : seeds.keySet()) {
-            budget.check();
+            budget.charge(1);
             if (!external.contains(key) && !keys.contains(key)) return false;
         }
         // A terminal never grows. Preserve at least its uniform share
         // for possible credit. Give all spare bits to producible keys.
         int rawBits = 0, flexible = keys.size();
         if (produced != null) for (K key : keys) {
-            budget.check();
+            budget.charge(1);
             if (!key.equals(target) && !produced.contains(key)) {
                 long unit = units.applyAsLong(key);
                 if (unit <= 0) return false;
@@ -108,7 +108,7 @@ final class StockLanes<K> {
         if (shared < 1) return false;
         int shift = 0;
         for (K key : keys) {
-            budget.check();
+            budget.charge(1);
             if (external.contains(key)) continue;
             var unit = BigInteger.valueOf(units.applyAsLong(key));
             if (unit.signum() <= 0) return false;
@@ -302,7 +302,7 @@ final class StockLanes<K> {
         if (credit == 0 || difference(finalStock, credit, high) >= 0) return Map.of();
         var result = new LinkedHashMap<K, BigInteger>();
         for (var e : lanes.entrySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var lane = e.getValue();
             long spent = lane.read(credit) - lane.read(finalStock);
             if (spent <= 0) continue;

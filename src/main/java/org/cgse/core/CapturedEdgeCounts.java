@@ -184,7 +184,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private boolean prepare(CapturedEdgeCounts<K> previous) {
         long n = 0;
         for (var row : rows) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             n += row.choices.size();
         }
         long bytes = 1024L + 512L * rows.size() + 640L * n;
@@ -205,7 +205,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             K soleKey = null;
             int payable = 0, soleIndex = 0;
             for (K key : row.choices) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var cost = row.quantities == null ? row.size : row.quantities.get(key);
                 var stock = left.get(key).max(ZERO);
                 if (stock.compareTo(cost) >= 0) {
@@ -233,7 +233,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         groups.addAll(pooled.values());
         boolean repeated = false, forced = false, flexible = false, blocked = false;
         for (var group : groups) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             group.offset = edges;
             edges += group.prices.size();
             repeated |= group.need.compareTo(ONE) > 0;
@@ -275,7 +275,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         var spare = new HashMap<>(available);
         var order = new ArrayList<>(groups);
         if (commonUnit) order.sort((a, b) -> {
-            budget.check();
+            budget.charge(1);
             return b.prices.values().iterator().next().compareTo(a.prices.values().iterator().next());
         });
         for (var group : order) {
@@ -319,7 +319,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             K key = null;
             BigInteger cost = null, capacity = null;
             for (var edge : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var stock = available.get(edge.getKey());
                 var price = edge.getValue();
                 if (stock.compareTo(price) >= 0 && (cost == null ||
@@ -339,7 +339,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         }
         Arrays.fill(best, ZERO);
         for (i = 0; i < groups.size(); i++) {
-            budget.check();
+            budget.charge(1);
             best[columns[i]] = groups.get(i).need;
         }
         upper = ZERO;
@@ -353,7 +353,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private boolean reserveForced() {
         var free = new HashMap<>(available);
         for (var group : groups) {
-            budget.check();
+            budget.charge(1);
             if (group.payable != 1) continue;
             K key = group.soleKey;
             var rest = free.get(key).subtract(group.need.multiply(group.prices.get(key)));
@@ -361,7 +361,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             free.put(key, rest);
         }
         for (var group : groups) {
-            budget.check();
+            budget.charge(1);
             if (group.payable == 1) {
                 best[group.offset + group.soleIndex] = group.need;
                 continue;
@@ -369,7 +369,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             int column = group.offset;
             var need = group.need;
             for (var edge : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var stock = free.get(edge.getKey());
                 var price = edge.getValue();
                 if (stock.compareTo(price) >= 0) {
@@ -402,15 +402,15 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var discounts = new ArrayList<Discount>();
             int i = group.offset;
             for (var e : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var cost = e.getValue().subtract(spare.get(e.getKey()));
                 if (cost.compareTo(min) < 0) discounts.add(new Discount(i, cost));
                 i++;
             }
             if (need.compareTo(BigInteger.valueOf(discounts.size())) < 0)
-                discounts.sort((a, b) -> { budget.check(); return a.cost.compareTo(b.cost); });
+                discounts.sort((a, b) -> { budget.charge(1); return a.cost.compareTo(b.cost); });
             for (var discount : discounts) {
-                budget.check();
+                budget.charge(1);
                 point[discount.index] = point[discount.index].add(ONE);
                 need = need.subtract(ONE);
                 if (need.signum() == 0) break;
@@ -436,7 +436,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var needX = x.need;
             int i = x.offset;
             for (var e : x.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = e.getKey();
                 var stock = free.get(key);
                 var a = e.getValue();
@@ -460,7 +460,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var needY = y.need;
             i = y.offset;
             for (var e : y.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var pair = exchanges.get(e.getKey());
                 BigInteger take;
                 if (pair == null) take = free.get(e.getKey()).divide(e.getValue());
@@ -497,7 +497,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             // Complete incidence already tells us there are no private keys.
             boolean shared = edges == (long) groups.size() * available.size();
             if (!shared) for (var group : groups) for (K key : group.prices.keySet()) {
-                budget.check();
+                budget.charge(1);
                 shares.computeIfAbsent(key, k -> new Share()).degree++;
             }
             var candidate = new BigInteger[edges];
@@ -508,9 +508,9 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var group = groups.get(j);
                 var need = group.need;
                 int i = group.offset;
-                if (shared) budget.check();
+                if (shared) budget.charge(1);
                 else for (var e : group.prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (shares.get(e.getKey()).degree == 1) {
                         var take = available.get(e.getKey()).divide(e.getValue()).min(need);
                         candidate[i] = take;
@@ -524,11 +524,11 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
             if (gcd.compareTo(ONE) <= 0) return;
             for (int j = 0; j < groups.size(); j++) {
-                budget.check();
+                budget.charge(1);
                 if (demand[j].signum() == 0) continue;
                 demand[j] = demand[j].divide(gcd);
                 for (var e : groups.get(j).prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var share = shares.computeIfAbsent(e.getKey(), k -> new Share());
                     if (share.degree == 1) continue;
                     share.active++;
@@ -541,7 +541,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var remaining = gcd;
             Share first = null;
             for (var e : shares.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var share = e.getValue();
                 if (share.active != active) continue;
                 if (first == null) first = share;
@@ -559,7 +559,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var group = groups.get(j);
                 int i = group.offset;
                 for (K key : group.prices.keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (candidate[i] == null) candidate[i] = demand[j].multiply(shares.get(key).copies);
                     i++;
                 }
@@ -635,7 +635,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                     for (var e : row.prices.entrySet()) {
                         var price = prices.computeIfAbsent(e.getKey(), k -> new Price());
                         var c = e.getValue();
-                        budget.check();
+                        budget.charge(1);
                         if (price.b != null) cross(weight[i], price, c);
                         if (price.b == null || weight[i].multiply(price.b).compareTo(price.numerator().multiply(c)) > 0) {
                             price.owner = i;
@@ -714,14 +714,14 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var all = ZERO;
             var cuts = ZERO;
             if (integral && gap.signum() > 0) for (var rate : prices.values()) {
-                budget.check();
+                budget.charge(1);
                 all = all.add(rate.coupon);
                 if (rate.remainder.signum() > 0) cuts = cuts.add(rate.coupon);
             }
             var balance = new LinkedHashMap<K, BigInteger>();
             if (!commonUnit && integral && gap.signum() > 0) funded = balance;
             for (var e : prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var q = e.getValue();
                 q.advanced = integral && gap.signum() > 0 &&
                         (gap.equals(all) || q.remainder.signum() > 0 && gap.equals(cuts));
@@ -730,7 +730,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             assigned.clear();
             match = new CapturedStackMatching<>(balance, budget);
             for (int i = 0; i < groups.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 assigned.add(new LinkedHashMap<>());
                 var demand = groups.get(i).need;
                 if (!match.add(tight.get(i), integral ? weight[i] : ONE,
@@ -744,10 +744,10 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             BigInteger a = null, b = null;
             var marked = new boolean[weight.length];
             for (int i : cut) {
-                budget.check();
+                budget.charge(1);
                 marked[i] = true;
                 for (K key : tight.get(i)) {
-                    budget.check();
+                    budget.charge(1);
                     // A reached supplier retains a tight owner in the
                     // rising set. Every other supplier retains its old
                     // owner since no crossing edge can pass the next tie.
@@ -758,7 +758,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
             for (int i : cut) for (var e : groups.get(i).prices.entrySet()) {
                 var price = prices.get(e.getKey());
-                budget.check();
+                budget.charge(1);
                 if (marked[price.owner]) continue;
                 cross(weight[i], price, e.getValue());
                 var x = price.numerator().multiply(e.getValue());
@@ -796,7 +796,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             if (!refill && gap.signum() > 0) return false;
             int active = 0;
             for (var row : tight) {
-                budget.check();
+                budget.charge(1);
                 active += row.size();
             }
             long space = 1536L + 1088L * active + 640L * groups.size() + 512L * prices.size();
@@ -815,7 +815,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                     var residue = ZERO;
                     var unit = ZERO;
                     for (var w : item.getValue().values()) {
-                        budget.check();
+                        budget.charge(1);
                         unit = unit.gcd(w);
                         if (unit.equals(ONE)) break;
                     }
@@ -858,7 +858,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 int column = 0;
                 for (int s = 0; s < groups.size(); s++) {
                     for (K key : tight.get(s)) {
-                        budget.check();
+                        budget.charge(1);
                         assigned.get(s).put(key, point[column++]);
                     }
                 }
@@ -875,7 +875,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             if (additions == 0 || upper.compareTo(BigInteger.valueOf(additions)) <= 0) return false;
             if (additions == 1) return true;
             for (var free : balances(best).values()) {
-                budget.check();
+                budget.charge(1);
                 if (free.signum() < 0 && --additions == 0) return true;
             }
             return false;
@@ -889,11 +889,11 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         // This is just a candidate. lift() checks every original physical debit.
         private Shift<K> useResidue(List<ExactLinearProgram.Constraint> rows, BigInteger shortage) {
             for (int i = 0; i < groups.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 var drop = weight[i].subtract(shortage);
                 if (drop.signum() < 0 || tight.get(i).size() == groups.get(i).prices.size()) continue;
                 for (var edge : groups.get(i).prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var rate = prices.get(edge.getKey());
                     if (rate.lot.equals(ONE)) continue;
                     var limit = rows.get(rate.index).upper();
@@ -925,7 +925,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var row = groups.get(i);
                 int target = row.offset;
                 for (var key : row.prices.keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var val = assigned.get(i).getOrDefault(key, ZERO);
                     if (!integral && val.signum() > 0) {
                         budget.operation(PlanningBudget.Operation.RATIONAL, val.bitLength());
@@ -949,7 +949,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         private boolean minimalInvoice() {
             BigInteger bought = ZERO, least = null;
             for (var e : funded.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var q = prices.get(e.getKey());
                 var debit = (q.advanced ? q.coupon : ZERO).subtract(e.getValue());
                 if (debit.signum() <= 0) continue;
@@ -987,7 +987,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             for (int j = 0; j < groups.size(); j++) {
                 var weight = ZERO;
                 for (var e : groups.get(j).prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var prior = capacity.putIfAbsent(e.getKey(), e.getValue());
                     if (prior != null && !prior.equals(e.getValue())) {
                         fixedPricePerKey = false;
@@ -1022,7 +1022,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             // whole physical quanta first, then convert to flow units.
             var total = ZERO;
             for (var e : capacity.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var count = available.get(e.getKey()).divide(e.getValue());
                 e.setValue(count.multiply(quantum.getOrDefault(e.getKey(), ONE)));
                 total = total.add(e.getValue());
@@ -1030,7 +1030,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             // All rows use size one and no per-key quantities. This takes
             // the existing alternating-path route without a mixed component.
             for (int j = 0; j < groups.size(); j++) {
-                budget.check();
+                budget.charge(1);
                 total = total.subtract(groups.get(j).need.multiply(weights[j]));
             }
             if (total.signum() < 0 && grain == null) return false;
@@ -1069,7 +1069,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var gap = ZERO;
             int discounts = 0;
             for (var e : grain.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (rawGap.signum() >= 0) e.setValue(ONE);
                 var qr = available.get(e.getKey()).divideAndRemainder(e.getValue());
                 if (qr[1].signum() > 0) discounts++;
@@ -1083,7 +1083,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var group = groups.get(i);
                 var active = new ArrayList<K>();
                 for (var e : group.prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var key = e.getKey();
                     var size = grain.get(key);
                     if (!ONE.equals(size) && !ONE.equals(weights[i])) {
@@ -1100,7 +1100,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var debit = weights[i].multiply(group.need);
                 gap = gap.add(debit);
                 for (var key : active) {
-                    budget.check();
+                    budget.charge(1);
                     quantum.put(key, quantum.get(key).subtract(debit));
                 }
                 choices.add(active);
@@ -1112,7 +1112,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var spare = gap.negate().max(ZERO);
             boolean fundRemainders = !unit && discounts > 0 && gap.equals(BigInteger.valueOf(discounts));
             for (var e : quantum.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 spare = spare.subtract(e.getValue().max(ZERO));
                 if (spare.signum() < 0) return false;
                 var key = e.getKey();
@@ -1126,7 +1126,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             matching = new CapturedStackMatching<>(capacity, budget);
             if (unit) matching.prices = this::price;
             for (int i = 0; i < groups.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 assigned.add(new LinkedHashMap<>());
                 // All surviving edges of a row now use the same integer size.
                 // Such rows pass integerScale and can never project recursively.
@@ -1143,7 +1143,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 K pick = null;
                 BigInteger minimum = null;
                 for (var e : grain.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var key = e.getKey();
                     var price = e.getValue().subtract(available.get(key).remainder(e.getValue()));
                     if (minimum == null || price.compareTo(minimum) < 0) minimum = price;
@@ -1193,7 +1193,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             boolean fraction = false;
             spare = ZERO;
             for (var e : capacity.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = e.getKey();
                 var full = grain.get(key);
                 var residue = available.get(key).remainder(full);
@@ -1235,7 +1235,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var supplies = new HashMap<K, Map<Integer, BigInteger>>();
                 var constraints = slotRows(supplies, null, weights, null);
                 for (var e : grain.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var key = e.getKey();
                     var stock = available.get(key).add(credits.getOrDefault(key, ZERO));
                     var cap = stock.divide(e.getValue()).multiply(quantum.getOrDefault(key, ONE));
@@ -1270,7 +1270,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var group = groups.get(j);
                 int i = group.offset;
                 for (var key : group.prices.keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     high[i] = group.need;
                     double value = assigned.get(j).getOrDefault(key, ZERO).doubleValue() / weights[j].doubleValue();
                     guide[i++] = Double.isFinite(value) ? value : 0;
@@ -1281,7 +1281,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var row = constraints.get(r);
                 var reverse = new LinkedHashMap<Integer, BigInteger>();
                 for (var e : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int i = e.getKey();
                     var cap = row.upper().divide(e.getValue());
                     high[i] = high[i].min(cap);
@@ -1303,7 +1303,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             // derive the same key quantum from the physical price gcd.
             for (int j = 0; j < groups.size(); j++) {
                 for (var e : groups.get(j).prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var scale = e.getValue().divide(weights[j]);
                     var parts = capacity.get(e.getKey()).divideAndRemainder(scale);
                     if (parts[1].signum() != 0) return false;
@@ -1325,7 +1325,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var group = groups.get(j);
                 BigInteger min = null;
                 for (var e : group.prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var key = e.getKey();
                     var cost = e.getValue();
                     if (owners != null) owners.computeIfAbsent(key, k -> new ArrayList<>()).add(j);
@@ -1358,7 +1358,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var d = ratio.denominator();
                 lcm = ExactRational.of(lcm.divide(lcm.gcd(d)).multiply(d)).numerator();
                 for (var e : groups.get(i).prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var peers = owners.remove(e.getKey());
                     if (peers == null) continue;
                     for (int j : peers) {
@@ -1404,7 +1404,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var left = group.need;
                 tails.clear();
                 for (var e : group.prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var amount = assigned.get(j).getOrDefault(e.getKey(), ZERO);
                     if (amount.signum() > 0 && !weights[j].equals(ONE)) {
                         var qr = amount.divideAndRemainder(weights[j]);
@@ -1426,11 +1426,11 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                     continue;
                 }
                 tails.sort((a, b) -> {
-                    budget.check();
+                    budget.charge(1);
                     return a.fee.compareTo(b.fee);
                 });
                 for (int k = left.intValueExact() - 1; k >= 0; k--) {
-                    budget.check();
+                    budget.charge(1);
                     int col = tails.get(k).column;
                     point[col] = point[col].add(ONE);
                 }
@@ -1459,7 +1459,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                     if (j == split) continue;
                     int overlap = 0;
                     for (K key : groups.get(j).prices.keySet()) {
-                        budget.check();
+                        budget.charge(1);
                         var amount = assigned.get(split).get(key);
                         if (amount != null && amount.mod(weights[split]).signum() != 0) overlap++;
                     }
@@ -1467,13 +1467,13 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 }
                 if (other < 0) return;
             }
-            capacity.replaceAll((key, v) -> { budget.check(); return available.get(key); });
+            capacity.replaceAll((key, v) -> { budget.charge(1); return available.get(key); });
             for (int j = 0; j < groups.size(); j++) {
                 if (j == split || j == other) continue;
                 var group = groups.get(j);
                 int i = group.offset;
                 for (var e : group.prices.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var use = candidate[i++].multiply(e.getValue());
                     var left = capacity.get(e.getKey()).subtract(use);
                     if (left.signum() < 0) return;
@@ -1494,7 +1494,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         int i = group.offset, cheapest = i;
         BigInteger min = null;
         for (var e : group.prices.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var price = e.getValue();
             if (min == null || commonUnit && price.compareTo(min) < 0) { min = price; cheapest = i; }
             var free = spare.get(e.getKey());
@@ -1509,7 +1509,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         i = group.offset;
         for (var e : group.prices.entrySet()) {
             if (need.signum() == 0) break;
-            budget.check();
+            budget.charge(1);
             var free = spare.get(e.getKey());
             var take = free.divide(e.getValue()).min(need);
             point[i++] = take;
@@ -1530,7 +1530,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         for (var group : groups) {
             int i = group.offset;
             for (var e : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 balance.put(e.getKey(), balance.get(e.getKey()).subtract(best[i++].multiply(e.getValue())));
             }
         }
@@ -1540,7 +1540,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var group = groups.get(index);
             int i = group.offset;
             for (var e : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var amount = balance.get(e.getKey()).add(best[i].multiply(e.getValue()));
                 free.put(e.getKey(), amount.max(ZERO));
                 point[i++] = ZERO;
@@ -1548,7 +1548,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             if (!pay(group, free, point, true)) return;
             i = group.offset;
             for (var e : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var delta = best[i].subtract(point[i]).multiply(e.getValue());
                 balance.put(e.getKey(), balance.get(e.getKey()).add(delta));
                 i++;
@@ -1582,7 +1582,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         var bill = new LinkedHashMap<Integer, BigInteger>();
         int id = edges;
         for (var e : uses.entrySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (refill > 0) {
                 e.getValue().put(id, ONE.negate());
                 bill.put(id, ONE);
@@ -1611,17 +1611,17 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var total = ZERO;
             var paid = ZERO;
             for (int r = 2 * groups.size(); r < base.size(); r++) {
-                budget.check();
+                budget.charge(1);
                 var row = base.get(r);
                 var used = ZERO;
                 for (var e : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     used = used.add(best[e.getKey()].multiply(e.getValue()));
                 }
                 if (used.compareTo(row.upper()) <= 0) continue;
                 base.set(r, new ExactLinearProgram.Constraint(row.terms(), used));
                 for (var e : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     strict.put(e.getKey(), e.getValue());
                 }
                 total = total.add(used);
@@ -1631,7 +1631,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             base.add(new ExactLinearProgram.Constraint(strict, total.subtract(ONE)));
             var guide = new double[edges];
             for (int i = 0; i < edges; i++) {
-                budget.check();
+                budget.charge(1);
                 guide[i] = best[i].doubleValue();
             }
             solver = CountLcg.proposal(base, stockRows.low(), stockRows.high(), budget, false);
@@ -1653,8 +1653,8 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             var group = groups.get(j);
             var sum = new LinkedHashMap<Integer, BigInteger>();
             for (K key : face == null ? group.prices.keySet() : face.get(j)) {
-                if (weights == null) budget.compilationCheck();
-                else budget.check();
+                if (weights == null) budget.compilationCharge(1);
+                else budget.charge(1);
                 var price = weights == null ? group.prices.get(key) : weights[j];
                 uses.computeIfAbsent(key, k -> new LinkedHashMap<>()).put(i, price);
                 sum.put(i, ONE);
@@ -1683,7 +1683,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             int i = group.offset;
             var remaining = group.need;
             for (var e : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var take = values[i++];
                 if (take.signum() < 0) throw new IllegalStateException("Negative terminal use");
                 remaining = remaining.subtract(take);
@@ -1697,7 +1697,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private BigInteger deficit(BigInteger[] values) {
         var total = ZERO;
         for (var free : balances(values).values()) {
-            budget.check();
+            budget.charge(1);
             if (free.signum() < 0) {
                 // Without a shared unit the only comparable threshold is zero.
                 if (!commonUnit) return ONE;
@@ -1713,12 +1713,12 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         for (var group : groups) {
             int i = group.offset, member = 0;
             for (var e : group.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var count = best[i++];
                 if (count.signum() == 0) continue;
                 left.put(e.getKey(), left.get(e.getKey()).subtract(count.multiply(e.getValue())));
                 while (count.signum() > 0) {
-                    budget.check();
+                    budget.charge(1);
                     var row = group.members.get(member);
                     var take = count.min(row.need);
                     row.assigned.put(e.getKey(), take);

@@ -149,7 +149,7 @@ final class CountFunding<K> implements AutoCloseable {
             }
             do {
                 if (commands.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var recipe = commands.next();
                     var bound = bindings.putIfAbsent(recipe.id(), recipe);
                     if (bound != null && !bound.equals(recipe)) return true;
@@ -238,7 +238,7 @@ final class CountFunding<K> implements AutoCloseable {
         boolean step() {
             if (runs == 0) return true;
             do {
-                budget.check();
+                budget.charge(1);
                 if (ports != null) {
                     if (times.signum() > 0 && ports.hasNext()) {
                         var port = ports.next();
@@ -362,9 +362,9 @@ final class CountFunding<K> implements AutoCloseable {
         if (supplied != null) {
             if (imports != null) {
                 do {
-                    budget.check();
-                    if (imports.hasNext()) supplied.add(imports.next());
+                    if (imports.hasNext()) { budget.charge(1); supplied.add(imports.next()); }
                     else if (prices.hasNext()) {
+                        budget.charge(1);
                         K key = prices.next();
                         if (!target.equals(key)) supplied.add(key);
                     } else {
@@ -405,7 +405,7 @@ final class CountFunding<K> implements AutoCloseable {
         if (check != null && opening != null) {
             do {
                 if (!opening.hasNext()) { opening = null; break; }
-                budget.check();
+                budget.charge(1);
                 var key = opening.next().getKey();
                 if (target.equals(key) || !terminals.contains(key)) return true;
             } while (budget.continueTurn());
@@ -414,8 +414,9 @@ final class CountFunding<K> implements AutoCloseable {
         if (estimate != null && inputs == null) return estimate.step();
         if (inputs != null) {
             do {
-                budget.compilationScan();
+                budget.checkpoint();
                 if (credit.hasNext()) {
+                    budget.charge(1);
                     var item = credit.next();
                     if (item.getValue().signum() <= 0 || external.contains(item.getKey())) return true;
                     inputs.add(item.getKey(), item.getValue());
@@ -466,7 +467,7 @@ final class CountFunding<K> implements AutoCloseable {
                     opening = null;
                     return false;
                 }
-                budget.check();
+                budget.charge(1);
                 var item = opening.next();
                 K key = item.getKey();
                 if (external.contains(key)) continue;

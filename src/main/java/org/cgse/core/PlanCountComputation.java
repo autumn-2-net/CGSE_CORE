@@ -49,10 +49,18 @@ public final class PlanCountComputation {
         return advance(budget, false);
     }
 
+    /** Caller reserves the index one frame at a time. */
+    boolean stepOnce(PlanningBudget budget) {
+        return advance(budget, false, false);
+    }
+
     private boolean advance(PlanningBudget budget, boolean indexOnly) {
+        return advance(budget, indexOnly, true);
+    }
+
+    private boolean advance(PlanningBudget budget, boolean indexOnly, boolean batching) {
         if (complete) return true;
         do {
-            if (budget != null) budget.check();
             if (!indexed) {
                 if (stack.isEmpty()) {
                     indexed = true;
@@ -61,6 +69,7 @@ public final class PlanCountComputation {
                     if (indexOnly) return false;
                     continue;
                 }
+                if (budget != null) budget.charge(1);
                 Frame frame = stack.peek();
                 PlanStep next = null;
                 if (frame.step instanceof PlanStep.Repeat repeat && repeat.times() > 0 && frame.child++ == 0) next = repeat.body();
@@ -102,6 +111,7 @@ public final class PlanCountComputation {
                 weights = null;
                 continue;
             }
+            if (budget != null) budget.charge(1);
             PlanStep node = order.get(cursor);
             // In reverse postorder every parent has finished contributing.
             // Do not retain increasingly wide counts along nested repeats.
@@ -122,7 +132,7 @@ public final class PlanCountComputation {
             }
             cursor--;
             child = 0;
-        } while (!complete && budget != null && budget.continueTurn());
+        } while (batching && !complete && budget != null && budget.continueTurn());
         return complete;
     }
 

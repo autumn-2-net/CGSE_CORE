@@ -150,7 +150,7 @@ public final class CountPairLotsTest {
         boolean proved;
         try (var p = CountCreditProof.withInventory(rows, 1, Map.of("R", 1L, "A", 1L, "B", 1L),
                 valueOf(5), valueOf(amount), counts, b)) {
-            while (!p.done()) { b.check(); p.advance(); }
+            while (!p.done()) { b.charge(1); p.advance(); }
             proved = p.proved();
         }
         if (b.reservedBytes() != 0) throw new AssertionError("price proof leak");

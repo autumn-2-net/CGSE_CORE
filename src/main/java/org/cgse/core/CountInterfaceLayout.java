@@ -73,7 +73,7 @@ final class CountInterfaceLayout implements AutoCloseable {
                         phase = Phase.GRAPH;
                         break;
                     }
-                    budget.check();
+                    budget.charge(1);
                     int v = variable++;
                     if (upper[v] != null && upper[v].compareTo(lower[v]) < 0) {
                         impossible = true;
@@ -116,7 +116,7 @@ final class CountInterfaceLayout implements AutoCloseable {
                             phase = Phase.ROUTE;
                             break;
                         }
-                        budget.check();
+                        budget.charge(1);
                         variable = id + 1;
                         position[id] = blocks.get(owner[id] - 1).include(id, lower[id], upper[id]);
                     }
@@ -152,7 +152,7 @@ final class CountInterfaceLayout implements AutoCloseable {
             member = 0;
         }
         if (entries.hasNext()) {
-            budget.check();
+            budget.charge(1);
             var term = entries.next();
             if (term.getValue().signum() == 0) return;
             int id = term.getKey();

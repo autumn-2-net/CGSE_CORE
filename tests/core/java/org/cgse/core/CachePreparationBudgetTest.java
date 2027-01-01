@@ -71,7 +71,7 @@ public final class CachePreparationBudgetTest {
     private static void capture() {
         var compiler = prepared();
         var b = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
-        b.reserve(1); b.check();
+        b.reserve(1); b.charge(1);
         save(compiler, b);
         check(ConservationCacheChecks.read(compiler, "A") != null, "Full solver accounts blocked independent retention");
         check(b.searchWork() == 1 && b.remainingWork() == 0 && b.compilationWork() == 0 && b.cachePreparationWork() > 0,
@@ -81,7 +81,7 @@ public final class CachePreparationBudgetTest {
         check(b.tryCacheScan((int) PlanningBudget.CACHE_PREPARATION_WORK * 4), "Cannot consume retention quota");
         save(compiler, b);
         check(ConservationCacheChecks.read(compiler, "A") == null, "Exhausted retention published incomplete data");
-        b.check(); check(b.searchWork() == 1 && b.failureDetail().isEmpty(), "Retention exhaustion aborted solver");
+        b.charge(1); check(b.searchWork() == 1 && b.failureDetail().isEmpty(), "Retention exhaustion aborted solver");
         save(compiler, budget());
         check(ConservationCacheChecks.read(compiler, "A") != null, "Retention exhaustion poisoned later requests");
     }

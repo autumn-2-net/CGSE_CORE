@@ -56,7 +56,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
     // A visit inspects one sparse recipe. No time or work mark survives a handoff.
     boolean step() {
         if (remainingGoals != null) return true;
-        budget.check();
+        budget.charge(1);
         if (scan < fixed.length) {
             index(scan++);
             return false;
@@ -89,13 +89,13 @@ final class CountShellCompilation<K> implements AutoCloseable {
         boolean inspect = cycles && recipe.outputs().size() >= 2 && !(hasFork && hasJoin);
         boolean returnsStock = false;
         for (K key : recipe.outputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             producer.merge(key, i, (first, second) -> -1);
             if (inspect && model.stock.getOrDefault(key, 0L) > 0) returnsStock = true;
         }
         int unfunded = 0;
         for (K key : recipe.inputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             consumers.merge(key, 1, Integer::sum);
             if (inspect && model.stock.getOrDefault(key, 0L) < recipe.inputs().get(key)) unfunded++;
         }
@@ -126,7 +126,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
         suffix.add(id);
         demand.remove(output);
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = input.getKey();
             BigInteger next = demand.getOrDefault(key, BigInteger.ZERO)
                     .add(BigInteger.valueOf(input.getValue()).multiply(runs));
@@ -166,7 +166,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
     boolean alreadyFixed(BigInteger[] lower, BigInteger[] upper) {
         if (suffix.size() == fixed.length || lower == null || upper == null) return false;
         for (int id : suffix) {
-            budget.check();
+            budget.charge(1);
             if (!fixed[id].equals(lower[id]) || !fixed[id].equals(upper[id])) return false;
         }
         return true;
@@ -197,7 +197,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
         BigInteger[] residual = new BigInteger[fixed.length - peeled()];
         int next = 0;
         for (int i = 0; i < fixed.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (fixed[i] == null) residual[next++] = prefix[i] == null ? BigInteger.ZERO : prefix[i];
         }
         budget.inherit(residual, prefix);
@@ -209,7 +209,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
         BigInteger[] result = fixed.clone();
         int next = 0;
         for (int i = 0; i < result.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (result[i] == null) result[i] = candidate[next++];
             if (result[i].signum() < 0) return null;
         }
@@ -233,7 +233,7 @@ final class CountShellCompilation<K> implements AutoCloseable {
         List<PlanStep> children = new ArrayList<>();
         children.add(prefix);
         for (int i = suffix.size() - 1; i >= 0; i--) {
-            budget.check();
+            budget.charge(1);
             int id = suffix.get(i);
             if (fixed[id].signum() > 0) children.add(PlanStep.batch(source.recipes.get(id).id(), fixed[id]));
         }

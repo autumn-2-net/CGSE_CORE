@@ -148,7 +148,7 @@ public final class PlanningBudgetBatchTest {
             }
             for (String detail : failures)
                 check(detail.contains("admitted_ticks=" + ticks + ";"), "Workers saw different committed prefixes: " + detail);
-            if (compile) b.check(); else b.compilationCheck();
+            if (compile) b.charge(1); else b.compilationCharge(1);
             check((compile ? b.searchWork() : b.compilationWork()) == 1, "A domain stop leaked onto another ledger");
             PlanningCostTraceTest.conserved(b);
         } finally { executor.shutdownNow(); }

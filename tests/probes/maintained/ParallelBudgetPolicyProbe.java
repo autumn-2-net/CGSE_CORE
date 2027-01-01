@@ -31,7 +31,7 @@ public final class ParallelBudgetPolicyProbe {
                 CountDownLatch start=new CountDownLatch(1);
                 java.util.List<Future<?>> futures=new java.util.ArrayList<>();
                 for(int i=0;i<workers;i++) futures.add(pool.submit(()->{
-                    try { start.await(); for(;;) budget.check(); }
+                    try { start.await(); for(;;) budget.charge(1); }
                     catch(PlanningBudget.Exhausted exhausted) { if(exhausted.limit()!=PlanningStatus.Stop.SEARCH_LIMIT) throw new AssertionError(exhausted); }
                     catch(InterruptedException interrupted) { throw new AssertionError(interrupted); }
                 }));

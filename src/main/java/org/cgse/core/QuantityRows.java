@@ -53,7 +53,7 @@ final class QuantityRows<K> extends AbstractList<ExactLinearProgram.Constraint> 
         }
         if (fresh != null || unreachable != null && !unreachable.isEmpty()) {
             while (column < model.recipes.size()) {
-                budget.check();
+                budget.charge(1);
                 if (unreachable != null && unreachable.get(column)) {
                     // A net-zero return still needs a physical first firing.
                     extra.add(new ExactLinearProgram.Constraint(Map.of(column, BigInteger.ONE), BigInteger.ZERO));

@@ -392,7 +392,7 @@ public final class AnytimeQueueTest {
         var queue = new AnytimeQueue(budget);
         var receiver = queue.add("receiver", 1000, 0);
         try (var turn = queue.select().begin()) {
-            budget.check();
+            budget.charge(1);
             if (turn.yielded()) throw new AssertionError("Premature retirement");
             receiver.ready(false);
             if (!turn.yielded() || budget.continueTurn()) throw new AssertionError("Resumed parked cursor");
@@ -477,7 +477,7 @@ public final class AnytimeQueueTest {
                         // One scan here and three on the other account cost one
                         // service unit in total. The hard ledgers stay separate.
                         first.operation(PlanningBudget.Operation.SCAN, 0);
-                        first.compilationCheck();
+                        first.compilationCharge(1);
                         first.dispatch();
                     }
                     var child = slice.withBudget(second);
@@ -485,7 +485,7 @@ public final class AnytimeQueueTest {
                     int paid = 0;
                     try (var turn = queue.select().begin()) {
                         do {
-                            second.check();
+                            second.charge(1);
                             paid++;
                         } while (second.continueTurn() && paid <= quantum);
                         if (paid != (quantum == 1 ? 1 : quantum - 3) ||
@@ -520,7 +520,7 @@ public final class AnytimeQueueTest {
                     pending = slice.fork(PlanningBudget.Phase.SOLVE, List.of(() -> {
                         budget.charge(3);
                         if (budget.yieldRequested()) throw new AssertionError("inherited parent visit");
-                        budget.check();
+                        budget.charge(1);
                         return budget.yieldRequested();
                     }));
                     return false;
@@ -539,7 +539,7 @@ public final class AnytimeQueueTest {
         var ticket = queue.add("cancel");
         try (var turn = queue.select().begin()) {
             budget.cancel();
-            budget.check();
+            budget.charge(1);
             throw new AssertionError("ignored cancellation");
         } catch (java.util.concurrent.CancellationException expected) {
             if (queue.select() != ticket || budget.searchWork() != 0) throw new AssertionError("leak");

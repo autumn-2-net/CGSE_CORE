@@ -27,8 +27,8 @@ public final class DemandFootprintTest {
         long visits = 0;
         for (;;) {
             var b = budget();
-            b.check();
-            b.compilationCheck();
+            b.charge(1);
+            b.compilationCharge(1);
             program = compiler.demandProgram(graph, b);
             check(b.compilationWork() == 1 && b.searchWork() == 1 && b.peakBytes() == 0);
             check(compiler.cacheMetrics().caches().get("demand_program").estimatedBytes() <= (8L << 20));

@@ -129,7 +129,7 @@ public final class ExecutionProof {
         long replay(PlanningBudget budget) {
             long checked = 0;
             while (result == null && (checked == 0 || budget.continueTurn())) {
-                budget.check();
+                budget.charge(1);
                 checked++;
                 advanceCursor();
             }

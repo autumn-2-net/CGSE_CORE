@@ -205,12 +205,12 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             var produced = new HashSet<K>();
             long terms = 0, delivery = Long.MAX_VALUE;
             for (var recipe : recipes) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (recipe.batchSensitiveInputs() || recipe.inputs().containsKey(target)) return null;
                 terms += (long) recipe.inputs().size() + recipe.outputs().size();
                 delivery = Math.min(delivery, recipe.outputs().getOrDefault(target, Long.MAX_VALUE));
                 for (var t : recipe.outputs().entrySet()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     produced.add(t.getKey());
                     if (produced.size() > products) return null;
                     units.merge(t.getKey(), t.getValue(), CheckedAmounts::commonUnit);
@@ -226,7 +226,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                 int rawKeys = units.size() - produced.size(), seen = 0;
                 long earlier = 0, incoming = 0;
                 for (var t : recipe.inputs().entrySet()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var key = t.getKey();
                     Long old = units.get(key);
                     long n = t.getValue();
@@ -287,7 +287,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                 for (int side = 0; side < 2; side++) {
                     var ports = side == 0 ? recipe.inputs() : recipe.outputs();
                     for (var e : ports.entrySet()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         var key = e.getKey();
                         var span = spans.get(key);
                         if (span == null) {
@@ -311,7 +311,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             if (repeated) {
                 if (!complete) return null;
                 for (var item : spans.entrySet()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var span = item.getValue();
                     if (span.payments != row || span.produced) continue;
                     var max = PlanningInventory.exactAmount(stock, item.getKey())
@@ -335,13 +335,13 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         if (!done || path.isEmpty()) return null;
         var ordered = new ArrayList<PlanStep>(path.size());
         for (int i = 0; i < path.size();) {
-            budget.check();
+            budget.charge(1);
             int entry = path.get(i).entry();
             int first = i++;
             // Merge only on the original priced path. Preserve physical
             // unit firings for all stock-only searches.
             while (priceDebt && i < path.size() && path.get(i).entry() == entry) {
-                budget.check();
+                budget.charge(1);
                 i++;
             }
             ordered.add(new PlanStep.Batch(fixed.get(entry).id(), i - first));

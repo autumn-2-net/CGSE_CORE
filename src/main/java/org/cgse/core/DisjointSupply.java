@@ -94,7 +94,7 @@ final class DisjointSupply<K> implements AutoCloseable {
 
     private boolean load() {
         do {
-            budget.check();
+            budget.charge(1);
             if (inputs == null) {
                 var recipe = sources.get(loaded);
                 if (recipe.inputs().size() != arity || recipe.executionOutputs().size() != 1 ||
@@ -366,7 +366,7 @@ final class DisjointSupply<K> implements AutoCloseable {
         if (solution == null) return List.of();
         var result = new ArrayList<GraphRecipe<K>>(batches);
         for (int row : solution) {
-            budget.check();
+            budget.charge(1);
             result.add(sources.get(row));
         }
         return result;

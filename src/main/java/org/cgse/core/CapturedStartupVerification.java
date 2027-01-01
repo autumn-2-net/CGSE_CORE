@@ -122,7 +122,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 case 6 -> !stateClosure.checkingProduct();
                 default -> true;
             };
-            if (local) budget.check();
+            if (local) budget.charge(1);
             if (otherKeys != null) {
                 if (!roots.hasNext()) {
                     accepted = done = true;
@@ -154,13 +154,13 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             else if (phase == 5) {
                 if (!stateClosure.inspectContracts()) return false;
                 if (!stateClosure.monotone() && !stateClosure.complete() && use < uses.size()) {
-                    budget.check();
+                    budget.checkpoint();
                     afterExpansion = 5;
                     phase = -1;
                     return false;
                 }
                 if (!stateClosure.step()) return false;
-                budget.check();
+                budget.checkpoint();
                 if (!stateClosure.complete()) return decline("state_return_limit");
                 thresholdRoot = thresholdEntry = thresholdInput = thresholdCandidate = 0;
                 thresholdFinal = null; thresholdRecipe = thresholdSlot = BigInteger.ZERO;
@@ -172,7 +172,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 accepted = closure.accepted(); done = true;
                 reason = accepted ? "checked_slot_producers" : "unresolved_slot_startup";
             } else if (guard.step()) {
-                budget.check();
+                budget.checkpoint();
                 accepted = guard.lost().isEmpty(); done = true;
                 reason = accepted ? "checked_finite_producers" : "lost_startup";
             }
@@ -422,7 +422,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             if (stateChoices.containsKey(index)) {
                 var inputs = new ArrayList<CapturedRecipe.Input<K>>();
                 for (int slot = 0; slot < captured.inputs().size(); slot++) {
-                    budget.compilationCheck(); var input = captured.inputs().get(slot);
+                    budget.compilationCharge(1); var input = captured.inputs().get(slot);
                     var additions = stateChoices.get(index).getOrDefault(slot, Set.of());
                     if (!reserve(96L + 64L * (input.candidates().size() + (long) additions.size()))) return;
                     var candidates = new LinkedHashSet<>(input.candidates());
@@ -436,7 +436,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 // producer here could classify a spent seed as raw supply.
                 long edges = captured.outputs().size();
                 for (var input : captured.inputs()) {
-                    budget.check();
+                    budget.charge(1);
                     edges += input.candidates().size();
                 }
                 if (!reserve(256L + 96L * edges)) return;
@@ -448,7 +448,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             domain = captured.domain(budget); retained.add(domain);
         } else if (wearBoundary != null) {
             if (!wearBoundary.step()) return;
-            budget.check();
+            budget.checkpoint();
             boolean safe = wearBoundary.certified(); wearBoundary.close(); wearBoundary = null;
             if (!safe) { decline("open_state_feedback"); return; }
             acyclicWear.add(boundaryFamily); boundaryFamily = null;

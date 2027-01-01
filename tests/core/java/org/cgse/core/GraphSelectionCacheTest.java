@@ -57,8 +57,8 @@ public final class GraphSelectionCacheTest {
         for (int i = 10; i < 8192; i++) large.add(i);
         var a = budget(1);
         var b = budget(1);
-        b.check();
-        b.compilationCheck();
+        b.charge(1);
+        b.compilationCharge(1);
         check(warm(compiler, 2, Set.of(1, 3), true, a) == graph, "exact boundary missed");
         check(warm(compiler, 2, large, false, b) == graph, "unrelated network change rebuilt graph");
         check(a.cacheWork().equals(b.cacheWork()) && b.compilationWork() == 1 && b.searchWork() == 1, "unrelated leaves charged");

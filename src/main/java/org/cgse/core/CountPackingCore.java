@@ -138,7 +138,7 @@ final class CountPackingCore implements CountContinuation {
         seed = new boolean[n];
         var ordering = new ArrayList<Integer>();
         for (int i = 0; i < n; i++) {
-            budget.check(); double x = lp.point[i];
+            budget.charge(1); double x = lp.point[i];
             if (!Double.isFinite(x) || x < -1e-6 || x > 1 + 1e-6 || !Double.isFinite(lp.cost[i])) return false;
             seed[i] = x >= 0.5;
             if (lp.fractional(i)) fractional++;
@@ -169,11 +169,11 @@ final class CountPackingCore implements CountContinuation {
         // certificate remains available to other engines in the same model.
         var bound = explanation.row().upper(); var vector = new BigInteger[n];
         for (var term : explanation.row().terms().entrySet()) {
-            budget.check(); bound = bound.subtract(term.getValue().multiply(lower[term.getKey()]));
+            budget.charge(1); bound = bound.subtract(term.getValue().multiply(lower[term.getKey()]));
         }
         var magnitude = bound.abs();
         for (int i = 0; i < n; i++) {
-            budget.check(); vector[i] = explanation.row().terms().getOrDefault(columns[i], BigInteger.ZERO);
+            budget.charge(1); vector[i] = explanation.row().terms().getOrDefault(columns[i], BigInteger.ZERO);
             magnitude = magnitude.add(vector[i].abs());
         }
         if (magnitude.bitLength() < 60) {

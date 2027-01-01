@@ -72,10 +72,9 @@ final class CountKernelSearch implements AutoCloseable {
         // can be stale after size reductions/swaps, while mu and norms are exact.
         if (phase == 0) {
             int j = row, i = coordinate;
-            check();
+            budget.charge(1);
             var value = ExactRational.of(basis.get(j)[i]);
             for (int k = 0; k < j; k++) {
-                check();
                 value = subtract(value, multiply(mu[j][k], orthogonal[k][i]));
             }
             orthogonal[j][i] = value;
@@ -88,12 +87,11 @@ final class CountKernelSearch implements AutoCloseable {
         }
         if (phase == 1) {
             int j = row, i = coordinate;
-            check();
+            budget.charge(1);
             if (upper[i] == null) throw new Stop();
             rationalCost(orthogonal[j][i], norms[j]);
             var coefficient = orthogonal[j][i].divide(norms[j]);
             for (int k = j + 1; k < d; k++) {
-                check();
                 coefficient = subtract(coefficient, multiply(mu[k][j], dual[k][i]));
             }
             dual[j][i] = coefficient;
@@ -154,14 +152,12 @@ final class CountKernelSearch implements AutoCloseable {
         var terms = new LinkedHashMap<Integer, BigInteger>();
         BigInteger rhs = row.upper();
         for (var term : row.terms().entrySet()) {
-            check();
             integerCost(term.getValue(), point[term.getKey()]);
             rhs = rhs.subtract(term.getValue().multiply(point[term.getKey()]));
         }
         for (int j = 0; j < basis.size(); j++) {
             BigInteger coefficient = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                check();
                 integerCost(term.getValue(), basis.get(j)[term.getKey()]);
                 coefficient = coefficient.add(term.getValue().multiply(basis.get(j)[term.getKey()]));
             }
@@ -221,7 +217,6 @@ final class CountKernelSearch implements AutoCloseable {
             if (phase == 4) {
                 int i = coordinate++;
                 for (int j = 0; j < values.length; j++) {
-                    check();
                     integerCost(values[j], basis.get(j)[i]);
                     restored[i] = restored[i].add(values[j].multiply(basis.get(j)[i]));
                 }
@@ -233,7 +228,6 @@ final class CountKernelSearch implements AutoCloseable {
                 var constraint = original.get(row++);
                 BigInteger sum = BigInteger.ZERO;
                 for (var term : constraint.terms().entrySet()) {
-                    check();
                     integerCost(term.getValue(), restored[term.getKey()]);
                     sum = sum.add(term.getValue().multiply(restored[term.getKey()]));
                 }
@@ -245,9 +239,6 @@ final class CountKernelSearch implements AutoCloseable {
         } catch (Stop | ExactRational.PrecisionLimit failure) { return complete = true; }
     }
 
-    private void check() {
-        budget.check();
-    }
     private void integerCost(BigInteger a, BigInteger b) {
         budget.operation(PlanningBudget.Operation.INTEGER, Math.max(a.bitLength(), b.bitLength()));
     }

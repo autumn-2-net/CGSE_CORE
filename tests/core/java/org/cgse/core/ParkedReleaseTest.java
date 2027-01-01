@@ -33,7 +33,7 @@ public final class ParkedReleaseTest {
             int calls, reads, closes;
             public boolean advance(PlanningScheduler.Slice slice) {
                 if (++calls > 1) {
-                    budget.check();
+                    budget.charge(1);
                     return true;
                 }
                 budget.reserve(128);

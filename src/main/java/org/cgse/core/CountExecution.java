@@ -61,7 +61,7 @@ final class CountExecution<K> implements AutoCloseable {
         // Reusable tokens are exact read arcs. Consumed configuration inputs
         // depend on push grouping and cannot use a per-firing absence proof.
         for (var recipe : model.recipes) {
-            budget.check();
+            budget.charge(1);
             if (recipe.batchSensitiveInputs()) {
                 finished = true;
                 return;
@@ -77,7 +77,7 @@ final class CountExecution<K> implements AutoCloseable {
             List<K> keys = model.keys.stream().filter(key -> !model.external.contains(key)).toList();
             Set<K> returned = new LinkedHashSet<>();
             for (var recipe : model.recipes) for (K key : recipe.inputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!model.external.contains(key) && recipe.outputs().containsKey(key)) returned.add(key);
             }
             if (!returned.isEmpty()) {
@@ -102,7 +102,7 @@ final class CountExecution<K> implements AutoCloseable {
             this.keys = keys;
             BigInteger sum = BigInteger.ZERO;
             for (K key : keys) {
-                budget.check();
+                budget.charge(1);
                 sum = sum.add(PlanningInventory.exactAmount(model.stock, key));
             }
             stock = sum;
@@ -136,18 +136,18 @@ final class CountExecution<K> implements AutoCloseable {
             var suffix = new BigInteger[sources.size() + 1];
             suffix[sources.size()] = BigInteger.ZERO;
             for (int i = sources.size() - 1; i >= 0; i--) {
-                budget.check();
+                budget.charge(1);
                 suffix[i] = CheckedAmounts.gcd(suffix[i + 1], sources.get(i).getValue());
             }
             var prefix = BigInteger.ZERO;
             int id = 0;
             for (int i = 0; i < uses.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 var use = uses.get(i);
                 BigInteger unit;
                 if (use.delta().signum() > 0) {
                     while (sources.get(id).getKey() < use.recipe()) {
-                        budget.check();
+                        budget.charge(1);
                         prefix = CheckedAmounts.gcd(prefix, sources.get(id++).getValue());
                     }
                     unit = CheckedAmounts.gcd(prefix, suffix[id + 1]);
@@ -193,25 +193,25 @@ final class CountExecution<K> implements AutoCloseable {
                 var builder = new Builder(model, group);
                 builders.add(builder);
                 for (K key : group) {
-                    budget.check();
+                    budget.charge(1);
                     if (index.put(key, builder) != null) throw new IllegalArgumentException("Overlapping material pools");
                 }
             }
             for (int i = 0; i < model.recipes.size(); i++) {
                 var rule = model.recipes.get(i);
                 for (var term : rule.inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var builder = index.get(term.getKey());
                     if (builder != null) builder.accept(i, term.getValue(), true);
                 }
                 for (var term : rule.outputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var builder = index.get(term.getKey());
                     if (builder != null) builder.accept(i, term.getValue(), false);
                 }
             }
             for (var builder : builders) {
-                budget.check();
+                budget.charge(1);
                 if (!builder.publish()) break;
             }
         } finally { budget.release(bytes); }
@@ -232,7 +232,7 @@ final class CountExecution<K> implements AutoCloseable {
                 while (!topology.step()) { /* one structural traversal over the physical arcs */ }
                 if (!topology.available()) return;
                 for (K key : keys) {
-                    budget.check();
+                    budget.charge(1);
                     int group = topology.component(key);
                     if (group >= 0) members.computeIfAbsent(group, ignored -> new ArrayList<>()).add(key);
                 }
@@ -254,7 +254,7 @@ final class CountExecution<K> implements AutoCloseable {
             for (int i = 0; i < model.recipes.size(); i++) {
                 var rule = model.recipes.get(i);
                 for (K key : keys) {
-                    budget.check();
+                    budget.charge(1);
                     Long input = rule.inputs().get(key), output = rule.outputs().get(key);
                     if (input != null) builder.accept(i, input, true);
                     if (output != null) builder.accept(i, output, false);
@@ -302,12 +302,12 @@ final class CountExecution<K> implements AutoCloseable {
         for (var pool : published) {
             ExactRational funded = ExactRational.of(pool.stock());
             for (var gain : pool.gains().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var runs = point[gain.getKey()];
                 if (runs.signum() != 0) funded = funded.add(runs.multiply(ExactRational.of(gain.getValue())));
             }
             for (var use : pool.uses()) {
-                budget.check();
+                budget.charge(1);
                 if (point[use.recipe()].signum() == 0) continue;
                 if (funded.subtract(point[use.recipe()].multiply(ExactRational.of(use.delta().abs())))
                         .compareTo(ExactRational.of(use.residual())) >= 0)
@@ -381,11 +381,11 @@ final class CountExecution<K> implements AutoCloseable {
         try {
             var keys = new LinkedHashSet<K>();
             for (K key : source) {
-                budget.check();
+                budget.charge(1);
                 if (!key.equals(skip) && !model.external.contains(key)) keys.add(key);
             }
             for (var old : pools) {
-                budget.check();
+                budget.charge(1);
                 if (old.materials().size() != keys.size()) continue;
                 budget.charge(keys.size());
                 if (keys.containsAll(old.materials())) return;

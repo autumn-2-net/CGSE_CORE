@@ -721,7 +721,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             // No admitted recipe can manufacture the target. A shopping
             // list for it is a diagnostic only. Expanding final reserves
             // from that list could spend output that was never produced.
-            budget.check();
+            budget.checkpoint();
             budget.note("target", "no_pattern; forced production unavailable; requested=" + amount);
             result = failure(PlanningStatus.unresolved(outcomes.latest().status().model()));
             return finishResult();
@@ -870,7 +870,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             var steps = new ArrayList<PlanStep>(selection.size());
             var selected = new LinkedHashMap<String, GraphRecipe<K>>();
             for (var recipe : selection) {
-                budget.check();
+                budget.charge(1);
                 steps.add(new PlanStep.Batch(recipe.id(), 1));
                 selected.put(recipe.id(), recipe);
             }
@@ -1691,11 +1691,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
     private boolean increasesParallelism() {
         if (!candidate.status().executable()) return false;
         for (var seed : verified.seeds().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (candidate.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue()) return false;
         }
         for (var seed : candidate.seeds().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var used = verified.initialExact().get(seed.getKey());
             if (used == null) continue;
             if (used.compareTo(BigInteger.valueOf(seed.getValue())) <= 0 &&
@@ -1737,7 +1737,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
 
     private boolean returnCandidate(GraphRecipe<K> recipe) {
         if (recipe.inputs().size() != 1 || recipe.outputs().size() != 2) return false;
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         var inputs = compiler.producers(recipe.inputs().keySet().iterator().next());
         if (inputs.size() != 1) return false;
         var source = inputs.get(0);
@@ -1762,7 +1762,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
                 int available = 0;
                 boolean separate = false;
                 for (var recipe : alternatives) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (RecipeCountModel.change(recipe, key) <= 0) continue;
                     separate |= recipe.outputs().size() == 1;
                     if (++available > 1 && separate) {
@@ -2799,7 +2799,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Cursor<Grap
             if (plan.status().executable()) return false;
             boolean unfundedParallelSeed = false;
             for (var entry : plan.seeds().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (entry.getValue() > requiredSeeds.getOrDefault(entry.getKey(), 0L) &&
                         plan.missingExact().containsKey(entry.getKey())) { unfundedParallelSeed = true; break; }
             }

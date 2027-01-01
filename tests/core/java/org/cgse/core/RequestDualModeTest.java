@@ -53,7 +53,7 @@ public final class RequestDualModeTest {
         var second = b.independentSolve(() -> false);
         for (var copy : List.of(child, second)) {
             check(copy.acyclicUnitFlow() && copy.sameUnit(1L, 2L) && !copy.sameUnit("x", "y"), "unit contract");
-            copy.check();
+            copy.charge(1);
         }
         check(b.searchWork() == 0, "independent counters");
     }

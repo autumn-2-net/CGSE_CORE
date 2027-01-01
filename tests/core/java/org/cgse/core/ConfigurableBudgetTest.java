@@ -32,18 +32,18 @@ public final class ConfigurableBudgetTest {
         check(b.tryCacheCharge(2) && !b.tryCacheScan(1), "Optional retention cap was not applied");
         check(b.nodes() == 0 && b.threadWork() == 0 && b.remainingWork() == 7, "Retention spent solver quota");
         b.compilationCharge(3);
-        expectLimit(b::compilationCheck, "compilation_work=4/3");
+        expectLimit(() -> b.compilationCharge(1), "compilation_work=4/3");
         check(b.searchWork() == 0 && b.remainingWork() == 7, "Compiler cap consumed search");
         b.charge(7);
-        expectLimit(b::check, "search_work=8/7");
-        b = budget(3, 7, 0);
-        check(!b.tryCacheCharge(1) && !b.tryCacheScan(1) && b.cachePreparationWork() == 0,
+        expectLimit(() -> b.charge(1), "search_work=8/7");
+        var other = budget(3, 7, 0);
+        check(!other.tryCacheCharge(1) && !other.tryCacheScan(1) && other.cachePreparationWork() == 0,
                 "Zero retention cap admitted work");
-        check(b.failureDetail().isEmpty(), "Optional refusal reported an order failure");
-        b.charge(3);
-        expectLimit(b::check, "search_work=4/3");
-        b.compilationCharge(7);
-        expectLimit(b::compilationCheck, "compilation_work=8/7");
+        check(other.failureDetail().isEmpty(), "Optional refusal reported an order failure");
+        other.charge(3);
+        expectLimit(() -> other.charge(1), "search_work=4/3");
+        other.compilationCharge(7);
+        expectLimit(() -> other.compilationCharge(1), "compilation_work=8/7");
         for (long[] limits : List.of(new long[]{0, 1, 1}, new long[]{1, 0, 1}, new long[]{1, 1, -1})) {
             try { budget(limits[0], limits[1], limits[2]); throw new AssertionError("Invalid limit accepted"); }
             catch (IllegalArgumentException expected) {}
@@ -65,8 +65,8 @@ public final class ConfigurableBudgetTest {
         check(b.tryCacheCharge(Integer.MAX_VALUE) && !b.tryCacheScan(1), "Large retention cap overflowed");
         check(b.searchWork() == expanded && b.compilationWork() == expanded &&
                 b.cachePreparationWork() == Integer.MAX_VALUE, "Large accounts were truncated");
-        expectLimit(b::check, "search_work=");
-        expectLimit(b::compilationCheck, "compilation_work=");
+        expectLimit(() -> b.charge(1), "search_work=");
+        expectLimit(() -> b.compilationCharge(1), "compilation_work=");
         var largest = budget(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE);
         check(!largest.tryCacheCharge(Long.MAX_VALUE), "Unrepresentable retention charge wrapped");
         check(largest.cachePreparationWork() == 0, "Refused charge changed account");
@@ -84,8 +84,8 @@ public final class ConfigurableBudgetTest {
                 b.serviceTicks() - at == 2L * PlanningBudget.Operation.SCAN.ticks, "Double counting");
         check(b.cacheWork().equals(new PlanningBudget.CacheWork(1, 1, 1)), "Snapshot rounded individual scans twice");
         check(!b.tryCacheCharge(1), "Exceeded preparation cap");
-        b.compilationCheck();
-        b.check();
+        b.compilationCharge(1);
+        b.charge(1);
         var pool = Executors.newFixedThreadPool(4);
         var gate = new CountDownLatch(1);
         try {

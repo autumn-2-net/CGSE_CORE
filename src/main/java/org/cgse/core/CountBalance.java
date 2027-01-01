@@ -212,7 +212,8 @@ final class CountBalance implements AutoCloseable {
 
     boolean step(int operations) {
         for (int i = 0; i < operations && phase != Phase.DONE; i++) {
-            budget.check();
+            if (i != 0 && budget.yieldRequested()) break;
+            budget.checkpoint();
             switch (phase) {
                 case BUILD, SELECT -> {
                     pivot = pending.pollFirst();
@@ -224,23 +225,25 @@ final class CountBalance implements AutoCloseable {
                         }
                         continue;
                     }
+                    budget.charge(1);
                     if (solveFor == null && pivot.terms.size() == 1) {
                         single();
                         continue;
                     }
                     choose();
                 }
-                case STOCK -> checkStock();
-                case PIVOT -> select();
-                case NEXT -> next();
-                case ADD -> eliminate();
-                case NORMALIZE -> normalize();
+                case STOCK -> { budget.charge(1); checkStock(); }
+                case PIVOT -> { budget.charge(1); select(); }
+                case NEXT -> { budget.charge(1); next(); }
+                case ADD -> { budget.charge(1); eliminate(); }
+                case NORMALIZE -> { budget.charge(1); normalize(); }
                 case BACK -> {
                     if (history.isEmpty()) {
                         success = true;
                         phase = Phase.DONE;
                         continue;
                     }
+                    budget.charge(1);
                     row = history.pop();
                     residual = row.rhs;
                     terms = row.terms.entrySet().iterator();
@@ -249,15 +252,16 @@ final class CountBalance implements AutoCloseable {
                     free.clear();
                     phase = Phase.READ;
                 }
-                case READ -> read();
-                case SPLIT -> split();
+                case READ -> { budget.charge(1); read(); }
+                case SPLIT -> { budget.charge(1); split(); }
                 case COVER -> {
+                    budget.charge(1);
                     if (!cover.step()) continue;
                     if (!cover.complete()) { phase = Phase.DONE; continue; }
                     phase = Phase.PAY;
                     cursor = free.size();
                 }
-                case PAY -> pay();
+                case PAY -> { budget.charge(1); pay(); }
                 default -> throw new IllegalStateException();
             }
         }

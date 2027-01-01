@@ -249,7 +249,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Cursor<G
         }
 
         boolean step(PlanningBudget budget) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (entries == null) {
                 var a = (left < 0 ? chosen : chosen.alternatives().get(left)).recipes();
                 var b = (right < 0 ? other : other.alternatives().get(right)).recipes();

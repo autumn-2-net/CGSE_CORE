@@ -62,21 +62,21 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
             // physical replay and forced-production proof as counted plans.
             if (order != null) {
                 for (var recipe : recipes) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     this.recipes.put(recipe.id(), recipe);
                 }
                 assemble(order);
                 return;
             }
             Map<K, BigInteger> goals = new LinkedHashMap<>();
-            seeds.forEach((key, value) -> { budget.compilationCheck(); goals.put(key, BigInteger.valueOf(value)); });
+            seeds.forEach((key, value) -> { budget.compilationCharge(1); goals.put(key, BigInteger.valueOf(value)); });
             goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
             model = CountScheduleInput.fixed(recipes, goals, stock, external, budget);
             if (model == null) { done = true; return; }
             model.graphMode = mode;
             BigInteger[] values = new BigInteger[recipes.size()];
             for (int i = 0; i < recipes.size(); i++) {
-                budget.compilationCheck(); var recipe = recipes.get(i);
+                budget.compilationCharge(1); var recipe = recipes.get(i);
                 this.recipes.put(recipe.id(), recipe); values[i] = counts.getOrDefault(recipe.id(), BigInteger.ZERO);
             }
             // After an unfunded or stalled projection, share scarce stock

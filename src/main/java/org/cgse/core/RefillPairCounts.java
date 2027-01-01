@@ -61,7 +61,7 @@ final class RefillPairCounts<K> extends RefillCover<K> {
             beginSummary(); return false;
         }
         do {
-            budget.check();
+            budget.charge(1);
             if (keys != null) {
                 if (!keys.hasNext()) {
                     if (!second) { second = true; keys = choice.second().outputs().keySet().iterator(); continue; }

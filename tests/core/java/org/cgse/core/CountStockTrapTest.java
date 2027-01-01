@@ -151,6 +151,8 @@ public final class CountStockTrapTest {
                     throw new AssertionError("admission");
             }
             while (!trap.step()) {}
+            long drained = b.searchWork();
+            if (!trap.step() || b.searchWork() != drained) throw new AssertionError("Billed a completed trap");
             if (trap.cuts().size() != 2) throw new AssertionError("missed disjoint trap");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("workspace");

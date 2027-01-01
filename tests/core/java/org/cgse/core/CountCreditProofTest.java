@@ -44,7 +44,7 @@ public final class CountCreditProofTest {
         boolean result;
         try (var proof = new CountCreditProof<>(rows, 1, stock, target, debt, counts, b)) {
             while (!proof.done()) {
-                b.check();
+                b.charge(1);
                 proof.advance();
             }
             result = proof.proved();
@@ -75,7 +75,7 @@ public final class CountCreditProofTest {
             try (var p = CountCreditProof.withInventory(rows, raw, stock, ONE, ONE, counts, b)) {
                 p.tightSupport(new BitSet());
                 while (!p.done()) {
-                    b.check();
+                    b.charge(1);
                     p.advance();
                 }
                 proved &= p.proved();
@@ -238,7 +238,7 @@ public final class CountCreditProofTest {
                     new BigInteger[]{ONE, ZERO, ZERO, ONE}, b)) {
                 for (int j = 0; !p.done(); j++) {
                     if (j == stop) cancelled.set(true);
-                    b.check();
+                    b.charge(1);
                     p.advance();
                 }
             } catch (CancellationException expected) {

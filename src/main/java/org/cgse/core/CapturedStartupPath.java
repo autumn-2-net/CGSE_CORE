@@ -67,13 +67,13 @@ final class CapturedStartupPath<K> implements AutoCloseable {
     boolean step() {
         for (int i = 0; i < 32 && !done; i++) {
             if (reading != null) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 index(reading);
             } else if (recipes.hasNext()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 reading = recipes.next();
             } else {
-                budget.check();
+                budget.charge(1);
                 walk();
             }
         }

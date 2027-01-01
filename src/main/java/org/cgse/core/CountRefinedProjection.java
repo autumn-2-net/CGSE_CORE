@@ -109,7 +109,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         boolean step(PlanningBudget budget) {
             if (result != null) return true;
             while (terms.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var entry = terms.next();
                 if (entry.getKey() != column) row.add(entry.getKey(), entry.getValue());
                 if (budget.yieldRequested()) return false;
@@ -209,7 +209,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             original.toArray(index);
             for (Path p = path; p != null; p = p.parent) {
                 int at = original.size() + p.size - p.added.size();
-                for (var row : p.added) { budget.check(); index[at++] = row; }
+                for (var row : p.added) { budget.charge(1); index[at++] = row; }
             }
             rows = Arrays.asList(index);
         }
@@ -243,7 +243,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         try {
             var point = new ExactRational[counts.length];
             for (int i = 0; i < counts.length; i++) {
-                budget.check(); point[i] = ExactRational.of(counts[i]);
+                budget.charge(1); point[i] = ExactRational.of(counts[i]);
             }
             return execution.violated(point);
         } finally { budget.release(pointMemory); pointMemory = 0; }
@@ -252,7 +252,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     private boolean valid(BigInteger[] counts) {
         if (counts.length != model.recipes.size()) return false;
         for (var count : counts) {
-            budget.check();
+            budget.charge(1);
             if (count == null || count.signum() < 0) return false;
         }
         for (var row : original) if (!CountBounds.holds(row, counts, budget)) return false;
@@ -293,10 +293,10 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         if ((long) original.size() + path.size + extra.size() > Integer.MAX_VALUE - 8) return null;
         long bytes = 192L + 16L * extra.size();
         for (var row : extra) {
-            budget.check(); bytes += 192L + 80L * row.terms().size();
+            budget.charge(1); bytes += 192L + 80L * row.terms().size();
             bytes += (row.upper().bitLength() + 7L) / 8;
             for (var coefficient : row.terms().values()) {
-                budget.check(); bytes += (coefficient.bitLength() + 7L) / 8;
+                budget.charge(1); bytes += (coefficient.bitLength() + 7L) / 8;
             }
         }
         return budget.tryReserve(bytes) ? new Path(path, extra, bytes) : null;

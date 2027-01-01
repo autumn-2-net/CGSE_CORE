@@ -161,7 +161,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
         void advance() {
             while (column < width.length) {
                 if (offset == width[column]) { offset = 0; column++; continue; }
-                budget.check();
+                budget.charge(1);
                 int id = start[column] + offset++;
                 owner[id] = column;
                 if (offset > 1) {
@@ -181,12 +181,12 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
                 while (term != null || terms.hasNext()) {
                     if (term == null) {
                         term = terms.next();
-                        budget.check();
+                        budget.charge(1);
                         bound = bound.subtract(term.getValue().multiply(lower[term.getKey()]));
                     }
                     int id = term.getKey();
                     while (offset < width[id]) {
-                        budget.check();
+                        budget.charge(1);
                         if (!grow(TERM)) return;
                         entries.add(start[id] + offset++, term.getValue());
                         if (budget.yieldRequested()) return;
@@ -247,7 +247,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
         if (binary != null) {
             var decoded = lower.clone();
             for (int i = 0; i < lower.length; i++) for (int k = 0; k < width[i]; k++) {
-                budget.check();
+                budget.charge(1);
                 if (k > 0 && binary[start[i] + k].compareTo(binary[start[i] + k - 1]) > 0) throw new IllegalStateException("Nonmonotone order encoding");
                 decoded[i] = decoded[i].add(binary[start[i] + k]);
             }
@@ -256,7 +256,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
             for (var row : original) {
                 BigInteger sum = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     sum = sum.add(term.getValue().multiply(decoded[term.getKey()]));
                 }
                 if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Integer encoding violates original row");
@@ -285,7 +285,7 @@ final class CountDomainSearch implements CountContinuation.WithProof, CountCurso
     private CountConflict decode(CountConflict conflict) {
         var assumptions = new ArrayList<ExactLinearProgram.Constraint>();
         for (var row : conflict.assumptions()) {
-            budget.check();
+            budget.charge(1);
             if (row.terms().size() != 1) return null;
             var term = row.terms().entrySet().iterator().next();
             int literal = term.getKey(), id = owner[literal];

@@ -15,7 +15,7 @@ public final class ActualBudgetAliasTest {
     }
     static PlanningScheduler.Work<Integer> ordinary() {
         return new PlanningScheduler.Work<>() {
-            public boolean advance(PlanningScheduler.Slice s) { s.next(); return true; }
+            public boolean advance(PlanningScheduler.Slice s) { s.nextUncharged(); return true; }
             public Integer result() { return 7; }
         };
     }

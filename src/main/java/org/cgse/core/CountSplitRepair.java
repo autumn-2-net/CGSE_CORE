@@ -136,7 +136,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         switch (stage) {
             case PAIRS -> pair();
             case PRICE -> price();

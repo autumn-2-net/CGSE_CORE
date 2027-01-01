@@ -43,7 +43,7 @@ final class CountLpCoreSearch implements AutoCloseable {
             var integral = new ArrayList<Integer>();
             var seed = new BigInteger[n];
             for (int i = 0; i < n; i++) {
-                budget.check();
+                budget.charge(1);
                 if (lower[i] == null || upper[i] == null || lower[i].signum() < 0 ||
                         lower[i].compareTo(upper[i]) > 0 || upper[i].compareTo(BigInteger.ONE) > 0 ||
                         !Double.isFinite(point[i])) return null;
@@ -56,7 +56,7 @@ final class CountLpCoreSearch implements AutoCloseable {
             // A price is an ordering hint only. No supplied row or floating
             // value becomes an axiom or an exclusion of the original domain.
             for (var term : prices.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (term.getKey() < 0 || term.getKey() >= n) return null;
             }
             integral.sort((a, b) -> {
@@ -92,14 +92,14 @@ final class CountLpCoreSearch implements AutoCloseable {
         budget.checkpoint();
         visitStarted = budget.threadTicks();
         try {
-            budget.check();
             if (search == null && projected == null && !beginCore()) return finish("workspace_declined");
             if (search == null && cursor < original.size()) {
+                budget.charge(1);
                 var row = original.get(cursor++);
                 var terms = new TreeMap<Integer, BigInteger>();
                 var bound = row.upper();
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int id = term.getKey();
                     var a = term.getValue();
                     if (id < 0 || id >= map.length) return finish("invalid_coordinate");
@@ -130,7 +130,7 @@ final class CountLpCoreSearch implements AutoCloseable {
             if (candidate != null) {
                 var restored = free == null ? candidate : seed.clone();
                 if (free != null) {
-                    for (int i = 0; i < free.length; i++) { budget.check(); restored[free[i]] = candidate[i]; }
+                    for (int i = 0; i < free.length; i++) { budget.charge(1); restored[free[i]] = candidate[i]; }
                 }
                 if (!valid(restored)) return finish("candidate_rejected");
                 counts = restored;
@@ -167,7 +167,7 @@ final class CountLpCoreSearch implements AutoCloseable {
         Arrays.fill(map, -1);
         free = new int[fractional.length + released];
         for (int i = 0; i < free.length; i++) {
-            budget.check();
+            budget.charge(1);
             free[i] = i < fractional.length ? fractional[i] : integral[i - fractional.length];
             map[free[i]] = i;
         }
@@ -178,13 +178,13 @@ final class CountLpCoreSearch implements AutoCloseable {
 
     private boolean valid(BigInteger[] candidate) {
         for (int i = 0; i < candidate.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (candidate[i].compareTo(lower[i]) < 0 || candidate[i].compareTo(upper[i]) > 0) return false;
         }
         for (var row : original) {
             var sum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (candidate[term.getKey()].signum() == 0) continue;
                 budget.operation(PlanningBudget.Operation.INTEGER, Math.max(sum.bitLength(), term.getValue().bitLength()));
                 sum = sum.add(term.getValue());

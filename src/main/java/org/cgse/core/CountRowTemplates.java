@@ -476,7 +476,7 @@ final class CountRowTemplates {
     }
 
     private static BigInteger product(BigInteger a, BigInteger b, PlanningBudget budget) {
-        budget.check();
+        budget.charge(1);
         if (a.bitLength() + b.bitLength() > 2 * MAX_BITS) throw new Stop();
         budget.operation(PlanningBudget.Operation.INTEGER, Math.max(a.bitLength(), b.bitLength()));
         return a.multiply(b);
@@ -526,7 +526,6 @@ final class CountRowTemplates {
                                                         BigInteger divisor, PlanningBudget budget) {
         Map<Integer, BigInteger> divided = new TreeMap<>();
         for (var term : terms.entrySet()) {
-            budget.check();
             budget.operation(PlanningBudget.Operation.INTEGER, Math.max(term.getValue().bitLength(), divisor.bitLength()));
             var qr = term.getValue().divideAndRemainder(divisor);
             if (qr[1].signum() != 0) return null;
@@ -536,7 +535,6 @@ final class CountRowTemplates {
     }
 
     private static BigInteger floor(BigInteger upper, BigInteger divisor, PlanningBudget budget) {
-        budget.check();
         budget.operation(PlanningBudget.Operation.INTEGER, Math.max(upper.bitLength(), divisor.bitLength()));
         return IntegerBounds.floor(upper, divisor);
     }

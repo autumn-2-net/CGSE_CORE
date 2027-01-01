@@ -158,7 +158,7 @@ final class CountBandSearch implements AutoCloseable {
             }
             row = pivot + 1;
         } else if (row < matrix.length) {
-            budget.check();
+            budget.charge(1);
             double[] a = matrix[pivot], b = matrix[row++];
             if (b[pivot] == 0) return true;
             double norm = Math.hypot(a[pivot], b[pivot]);
@@ -180,7 +180,7 @@ final class CountBandSearch implements AutoCloseable {
 
     private void assign() {
         double[] a = matrix[level];
-        budget.check();
+        budget.charge(1);
         if (visited[level] == 0) {
             budget.operations(SCAN, 0, n - level);
             double rhs = a[n];

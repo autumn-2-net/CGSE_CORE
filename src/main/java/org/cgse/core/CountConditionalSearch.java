@@ -51,7 +51,7 @@ final class CountConditionalSearch implements AutoCloseable {
         if (!budget.algorithmEnabled(AFFINE)) return true;
         if (root == null) root = lcg.rootBox();
         while (inspectedBounds < root.size()) {
-            budget.check();
+            budget.charge(1);
             int id = inspectedBounds++;
             var high = root.upper(id);
             if (high == null) return true;

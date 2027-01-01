@@ -92,7 +92,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
 
     private void ratio() {
         if (patterns.hasNext()) {
-            budget.check();
+            budget.charge(1);
             var recipe = plan.recipes().get(patterns.next().getKey());
             terms += recipe.inputs().size() + (long) recipe.outputs().size();
             batched |= recipe.batchSensitiveInputs();
@@ -123,14 +123,14 @@ final class ForceCraftProof<K> implements AutoCloseable {
         if (!patterns.hasNext()) {
             consumed.computeIfAbsent(plan.target(), unused -> new LinkedHashMap<>());
             for (K key : mandatory.keySet()) {
-                budget.check();
+                budget.charge(1);
                 consumed.computeIfAbsent(key, unused -> new LinkedHashMap<>());
             }
             balances = consumed.entrySet().iterator();
             phase = Phase.BALANCES;
             return;
         }
-        budget.check();
+        budget.charge(1);
         var pattern = patterns.next();
         var recipe = plan.recipes().get(pattern.getKey());
         int id = recipes.size();
@@ -139,12 +139,12 @@ final class ForceCraftProof<K> implements AutoCloseable {
         low[id] = BigInteger.ZERO;
         high[id] = pattern.getValue();
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             consumed.computeIfAbsent(input.getKey(), unused -> new LinkedHashMap<>())
                     .put(id, BigInteger.valueOf(input.getValue()));
         }
         for (var output : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             consumed.computeIfAbsent(output.getKey(), unused -> new LinkedHashMap<>())
                     .merge(id, BigInteger.valueOf(output.getValue()).negate(), BigInteger::add);
         }
@@ -158,7 +158,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
             propagate();
             return;
         }
-        budget.check();
+        budget.charge(1);
         var entry = balances.next();
         K key = entry.getKey();
         BigInteger initial = plan.initialExact().getOrDefault(key, BigInteger.ZERO);
@@ -193,7 +193,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
             index++;
             return;
         }
-        budget.check();
+        budget.charge(1);
         var input = inputs.next();
         BigInteger shortage = BigInteger.valueOf(input.getValue())
                 .subtract(plan.initialExact().getOrDefault(input.getKey(), BigInteger.ZERO));
@@ -203,7 +203,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
         var gains = new LinkedHashMap<Integer, BigInteger>();
         if (!reserve(128)) { finish(Outcome.MEMORY_LIMIT); return; }
         for (var term : consumed.get(input.getKey()).entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (term.getKey() != index && term.getValue().signum() < 0) {
                 if (!reserve(96)) { finish(Outcome.MEMORY_LIMIT); return; }
                 gains.put(term.getKey(), term.getValue());

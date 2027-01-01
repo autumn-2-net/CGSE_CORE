@@ -62,7 +62,7 @@ public final class CountRepairVariantTest {
                         done = search.step();
                         largest = Math.max(largest, b.searchWork() - before);
                     } else {
-                        b.check();
+                        b.charge(1);
                         peer++;
                     }
                 }

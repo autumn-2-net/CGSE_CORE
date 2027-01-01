@@ -395,7 +395,7 @@ final class HistoricalReferenceAffineLattice implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         if (++work > allowance) throw new LocalLimit();
     }
 

@@ -16,7 +16,8 @@ import static org.cgse.core.PrimitivePlanOracle.*;
 public final class PackedOrders {
     /** Write service and adoption rows only after the last worker has left.
      * An ordinal separates repeated orders in a single cold/warm comparison. */
-    private record Profile(BufferedWriter orders, BufferedWriter services, BufferedWriter changes) {
+    private record Profile(BufferedWriter orders, BufferedWriter services, BufferedWriter changes,
+                           BufferedWriter management) {
         private static BufferedWriter table(Path dir, String file) throws IOException {
             return dir == null ? null : Files.newBufferedWriter(dir.resolve(file), StandardOpenOption.CREATE_NEW);
         }
@@ -30,6 +31,10 @@ public final class PackedOrders {
         }
 
         void headers() throws IOException {
+            row(management, "ordinal", "id", "visits", "admissions", "resumes", "control_resumes",
+                    "idle_resumes", "repeated_control_resumes", "longest_control_run", "dispatch_units",
+                    "relays", "leaf_turns", "empty_leaf_turns", "service_overruns", "max_excess_ticks",
+                    "deadline_overruns", "max_lateness_ns");
             row(orders, "ordinal", "id", "search_ticks", "compile_ticks", "other_search_ticks",
                     "other_compile_ticks", "ticks_per_work", "selections", "selection_ns", "peak_workers",
                     "peak_bytes", "elapsed_ns", "admitted_search_ticks", "admitted_compile_ticks",
@@ -49,6 +54,11 @@ public final class PackedOrders {
         void write(int ordinal, String name, PlanningBudget budget, long elapsed, long channel) throws IOException {
             var trace = budget.algorithmMetrics();
             var cache = budget.cacheWork();
+            var m = budget.managementMetrics();
+            row(management, ordinal, name, m.visits(), m.admissions(), m.resumes(), m.controlResumes(),
+                    m.idleResumes(), m.repeatedControlResumes(), m.longestControlRun(), m.dispatchUnits(),
+                    m.relays(), m.leafTurns(), m.emptyLeafTurns(), m.serviceOverruns(), m.maxExcessTicks(),
+                    m.deadlineOverruns(), m.maxLatenessNanos());
             row(orders, ordinal, name, trace.searchTicks(), trace.compilationTicks(),
                     trace.unassignedSearchTicks(), trace.unassignedCompilationTicks(), AlgorithmMetrics.TICKS_PER_WORK,
                     trace.selections(), trace.selectionNanos(), budget.metrics().peakActiveWorkers(),
@@ -192,11 +202,12 @@ public final class PackedOrders {
         try (var orders = Profile.table(dir, "orders.tsv");
              var services = Profile.table(dir, "services.tsv");
              var changes = Profile.table(dir, "changes.tsv");
+             var management = Profile.table(dir, "management.tsv");
              var input = new DataInputStream(new BufferedInputStream(System.in));
              var scheduler = workers > 0 ? new PlanningScheduler(workers, 16, 4096, 2_000_000L) : null) {
             System.out.println("id\tdecision\tstatus\tsearch\tcompile\tpeak_bytes\tfirst_verified_ns\telapsed_ns\trows\tbill" +
                     (checkPricing ? "\tpricing_excludes" : ""));
-            Profile profile = dir == null ? null : new Profile(orders, services, changes);
+            Profile profile = dir == null ? null : new Profile(orders, services, changes, management);
             if (profile != null) profile.headers();
             int n = input.readInt();
             if (n <= 0) throw new IOException("Missing orders");

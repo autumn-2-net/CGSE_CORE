@@ -125,11 +125,11 @@ final class ShipmentRouting<K> implements AutoCloseable {
             }
             if (sources.size() <= 1 || !reserve(256L * sink.inputs().size())) return true;
             for (var key : sink.inputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 ports.computeIfAbsent(key, this::port);
             }
             for (var key : seeds.keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!ports.containsKey(key)) return true;
             }
             cursor = 0;
@@ -144,7 +144,7 @@ final class ShipmentRouting<K> implements AutoCloseable {
         seen.add(source.id());
         sources.add(source);
         for (var key : source.inputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (!compiler.producers(key).isEmpty()) return true;
             ports.computeIfAbsent(key, this::port).uses++;
         }
@@ -156,7 +156,7 @@ final class ShipmentRouting<K> implements AutoCloseable {
         Port owner = null;
         long unit = 0, cost = 0, output = 0;
         for (var e : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var p = ports.get(e.getKey());
             cost = addExact(cost, e.getValue());
             if (owner == null || p.uses < owner.uses) {
@@ -174,11 +174,11 @@ final class ShipmentRouting<K> implements AutoCloseable {
         if (group.debit != unit) return true;
         group.ids[group.size++] = cursor;
         for (var e : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             ports.get(e.getKey()).terms.add(new Term(group, cursor, -e.getValue()));
         }
         for (var e : recipe.executionOutputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var p = ports.get(e.getKey());
             if (p == null) continue;
             p.terms.add(new Term(group, cursor, e.getValue()));
@@ -239,7 +239,7 @@ final class ShipmentRouting<K> implements AutoCloseable {
         }
         long gap = p.demand;
         for (var g = touched; g != null; g = g.next) {
-            budget.check();
+            budget.charge(1);
             if (g.count < g.size) {
                 g.low = min(g.low, 0);
                 g.high = max(g.high, 0);
@@ -303,11 +303,11 @@ final class ShipmentRouting<K> implements AutoCloseable {
         fix = null;
         unmet.clear();
         for (var p : fixed) {
-            budget.check();
+            budget.charge(1);
             unmet.add(p);
         }
         for (var p : variable) {
-            budget.check();
+            budget.charge(1);
             if (p.shortage <= 0) continue;
             if (p.terminal) price = addExact(price, p.shortage);
             else {
@@ -343,7 +343,7 @@ final class ShipmentRouting<K> implements AutoCloseable {
         }
         long extra = 0;
         for (var e : sources.get(i).inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             long gap = min(0, ports.get(e.getKey()).shortage);
             extra = addExact(extra, max(0, addExact(gap, e.getValue())));
         }
@@ -451,7 +451,7 @@ final class ShipmentRouting<K> implements AutoCloseable {
     boolean paid() { return bestPrice != 0; }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         try {
             return switch (stage) {
                 case LOAD -> load();

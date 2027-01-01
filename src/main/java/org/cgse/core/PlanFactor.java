@@ -42,7 +42,7 @@ final class PlanFactor extends PlanTransform.Nodes {
         // A repeated flat factor is either one atom doubled or repeats
         // its first ordered pair. A recurring recipe alone proves neither.
         if (flat != null) {
-            budget.check();
+            budget.charge(1);
             if (flat.get(index++) instanceof PlanStep.Batch atom) {
                 if (previous == null) {
                     reserve(80);

@@ -373,7 +373,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
     }
 
     private boolean finish(BackwardCoverability.Result value) {

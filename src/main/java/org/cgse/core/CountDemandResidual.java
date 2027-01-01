@@ -33,7 +33,7 @@ final class CountDemandResidual implements AlgorithmRequests.Task<BigInteger[]> 
 
     private boolean prepare() {
         while (measured < original.size()) {
-            budget.check();
+            budget.charge(1);
             entries += original.get(measured++).terms().size();
             if (budget.yieldRequested()) return false;
         }
@@ -45,7 +45,7 @@ final class CountDemandResidual implements AlgorithmRequests.Task<BigInteger[]> 
             box = new ArrayList<>(original);
         }
         while (variable < center.length) {
-            budget.check();
+            budget.charge(1);
             int v = variable++;
             if (center[v] == null || center[v].signum() < 0 || center[v].bitLength() > 1024) return done = true;
             box.add(new ExactLinearProgram.Constraint(Map.of(v, BigInteger.ONE), center[v].add(BigInteger.TWO)));
@@ -61,12 +61,12 @@ final class CountDemandResidual implements AlgorithmRequests.Task<BigInteger[]> 
                 index = 0;
             }
             while (terms.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = terms.next();
                 if (term.getValue().signum() < 0) ids[index++] = term.getKey();
                 if (budget.yieldRequested()) return false;
             }
-            if (ids.length == 0) budget.check();
+            if (ids.length == 0) budget.charge(1);
             producers.add(index == ids.length ? ids : Arrays.copyOf(ids, index));
             terms = null;
             ids = null;
@@ -94,7 +94,7 @@ final class CountDemandResidual implements AlgorithmRequests.Task<BigInteger[]> 
                 var row = original.get(validation);
                 if (terms == null) terms = row.terms().entrySet().iterator();
                 while (terms.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var term = terms.next();
                     sum = CountBounds.addProduct(sum, term.getValue(), candidate[term.getKey()]);
                     if (terms.hasNext() && budget.yieldRequested()) return false;

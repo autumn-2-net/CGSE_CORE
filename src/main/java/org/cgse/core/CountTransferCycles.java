@@ -69,7 +69,7 @@ final class CountTransferCycles<K> implements AutoCloseable {
             return false;
         }
         do {
-            budget.check();
+            budget.charge(1);
             if (primitives != null) {
                 if (!primitives.hasNext()) { primitives = null; continue; }
                 var recipe = primitives.next();

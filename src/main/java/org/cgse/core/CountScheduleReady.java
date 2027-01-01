@@ -64,13 +64,13 @@ final class CountScheduleReady<K> implements AutoCloseable {
                 if (first < 0 || next[first] < 0) continue;
                 K key = topology.resource(first);
                 for (int j = first; j >= 0; j = next[j]) {
-                    budget.check();
+                    budget.charge(1);
                     order.add(j);
                 }
                 order.sort((i, j) -> compare(i, j, key));
                 int previous = -1;
                 for (int j : order) {
-                    budget.check();
+                    budget.charge(1);
                     if (previous < 0) head[group] = j;
                     else next[previous] = j;
                     previous = j;
@@ -87,7 +87,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
     // pay the smaller gross input first. Among two losses restore the
     // larger amount first (apply the gain rule to the reversed trace).
     private int compare(int i, int j, K key) {
-        budget.check();
+        budget.charge(1);
         var a = actions.get(i);
         var b = actions.get(j);
         boolean gain = a.delta(key).signum() >= 0;
@@ -99,7 +99,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
     private static int maximum(int[] component, PlanningBudget budget) {
         int maximum = 0;
         for (int group : component) {
-            budget.check();
+            budget.charge(1);
             maximum = Math.max(maximum, group);
         }
         return maximum;
@@ -111,7 +111,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
         this.external = external;
         this.budget = budget;
         ready = new PriorityQueue<>((a, b) -> {
-            budget.check();
+            budget.charge(1);
             return Integer.compare(a, b);
         });
         long bytes = 1024L + 192L * actions.size() + 4L * (maximum + 1L);
@@ -123,7 +123,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
             blocked = new int[actions.size()];
             Arrays.fill(head, -1);
             for (int i = actions.size() - 1; i >= 0; i--) {
-                budget.check();
+                budget.charge(1);
                 if (remaining[i].signum() == 0) continue;
                 int group = component.applyAsInt(i);
                 next[i] = head[group];
@@ -150,7 +150,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
         quotas = new CountLotProjection.Quota[recipes.size()];
         lots = new Lot[recipes.size()];
         for (int i = 0; i < recipes.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var q = quantities.get(recipes.get(i).id());
             if (q == null) continue;
             quotas[i] = q;
@@ -200,7 +200,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
         // waking their entire fan-out on every pass through a short cycle.
         while (live == 0) {
             if (current + 1 >= head.length) return -1;
-            budget.check();
+            budget.charge(1);
             lastDebit = null;
             firstOutstanding = null;
             boolean covered = unseen == 0;
@@ -223,7 +223,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
             boolean retry = current == previous && current != sampled;
             BigInteger smallest = null;
             for (int i = first; i >= 0; i = next[i]) {
-                budget.check();
+                budget.charge(1);
                 if (remaining[i].signum() > 0) {
                     live++;
                     if (retry && (smallest == null || smallest.compareTo(remaining[i]) > 0))
@@ -261,7 +261,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
                 unread = head[current];
                 if (unread < 0) break;
             }
-            budget.check();
+            budget.charge(1);
             int id;
             if (!ready.isEmpty()) id = ready.remove();
             else {
@@ -275,7 +275,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
             if (remaining[id].signum() == 0 || visited.get(id)) continue;
             available = remaining[id];
             for (var port : actions.get(id).required().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = port.getKey();
                 if (external.contains(key)) continue;
                 var stock = held.getOrDefault(key, BigInteger.ZERO);
@@ -341,7 +341,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
                 lot.turn = null;
                 lot.last = epoch;
                 for (int i : lot.members) {
-                    budget.check();
+                    budget.charge(1);
                     if (remaining[i].signum() == 0) continue;
                     var turn = quotas[i].turn(original[i], remaining[i]);
                     lot.turn = lot.turn == null ? turn : lot.turn.min(turn);
@@ -359,7 +359,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
         boolean marked = false;
         int id = start;
         for (int i = 0; i < live; i++) {
-            budget.check();
+            budget.charge(1);
             int link = blocked[id];
             if (link < 0) {
                 var left = remaining[id];
@@ -400,7 +400,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
         var first = waiting.remove(key);
         if (first == null) return;
         for (int i = first; i >= 0; i = blocked[i]) {
-            budget.check();
+            budget.charge(1);
             ready.add(i);
         }
     }

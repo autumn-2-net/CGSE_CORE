@@ -35,7 +35,7 @@ final class CountDiophantine implements CountContinuation {
         this.budget = budget;
         int active = 0;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (upper[i] == null || lower[i].compareTo(upper[i]) > 0) {
                 complete = true;
                 return;
@@ -54,7 +54,7 @@ final class CountDiophantine implements CountContinuation {
             if (active > 3) {
                 int coupled = 0;
                 for (var row : rows) {
-                    budget.check();
+                    budget.charge(1);
                     if (row.terms().size() > 1 && ++coupled > active) break;
                 }
                 if (coupled > 0 && coupled <= active && (coupled & 1) == 0)
@@ -378,7 +378,7 @@ final class CountDiophantine implements CountContinuation {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
     }
 
     @Override public BigInteger[] counts() {

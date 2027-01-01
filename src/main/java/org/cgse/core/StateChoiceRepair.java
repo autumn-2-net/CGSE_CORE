@@ -60,7 +60,7 @@ final class StateChoiceRepair<K> implements AutoCloseable {
         budget.checkpoint();
         if (!active() || protectedRules.size() == FIELD_BITS) return false;
         for (var rule : protectedRules) {
-            budget.check(); if (rule.id().equals(failed.id())) return false;
+            budget.charge(1); if (rule.id().equals(failed.id())) return false;
         }
         if (!budget.tryReserve(128)) return false;
         memory += 128;
@@ -73,7 +73,7 @@ final class StateChoiceRepair<K> implements AutoCloseable {
      * Reorder only the private replay, keeping the parent's failed prefix. */
     boolean prioritize(StateFamily<K> blocked) {
         for (int i = 1; i < protectedRules.size(); i++) {
-            budget.check();
+            budget.charge(1);
             if (protectedRules.get(i).id().equals(blocked.id())) {
                 protectedRules.add(0, protectedRules.remove(i));
                 resetScores();
@@ -90,14 +90,14 @@ final class StateChoiceRepair<K> implements AutoCloseable {
     /** Computed before allocation sorting, so a limit cannot change comparator
      * ordering halfway through a sort. Exact returns are captured immutable data. */
     int score(StateFamily<K> used, K state) {
-        budget.check();
+        budget.charge(1);
         var choice = new Choice<>(used.id(), state);
         Integer old = scores.get(choice);
         if (old != null) return old;
         K after = used.nominalAfterOne(state);
         int lost = 0, worn = 0;
         for (var rule : protectedRules) {
-            budget.check(); lost <<= 1; worn <<= 1;
+            budget.charge(1); lost <<= 1; worn <<= 1;
             long before = rule.accepts(state) ? rule.capacity(state) : 0;
             long retained = after != null && rule.accepts(after) ? rule.capacity(after) : 0;
             if (before > 0 && retained <= 0) lost++;
@@ -120,7 +120,7 @@ final class StateChoiceRepair<K> implements AutoCloseable {
         if (costTried || !active()) return false;
         boolean protectedAlready = false;
         for (var rule : protectedRules) {
-            budget.check(); protectedAlready |= rule.id().equals(failed.id());
+            budget.charge(1); protectedAlready |= rule.id().equals(failed.id());
         }
         if (!protectedAlready) return false;
         costTried = true;
@@ -132,7 +132,7 @@ final class StateChoiceRepair<K> implements AutoCloseable {
                 if (rule.id().equals(failed.id())) continue;
                 seen.clear();
                 for (K state : states) {
-                    budget.check();
+                    budget.charge(1);
                     if (!rule.accepts(state) || rule.capacity(state) <= 0) continue;
                     int category = score(rule, state);
                     long loss = loss(failed, rule, state);
@@ -156,7 +156,7 @@ final class StateChoiceRepair<K> implements AutoCloseable {
     /** Exact nonnegative marginal loss; no sum, int narrowing or floating point.
      * This only breaks ties in the existing eligibility/wear preference. */
     long cost(StateFamily<K> used, K state) {
-        budget.check();
+        budget.charge(1);
         return costRule == null ? 0 : loss(costRule, used, state);
     }
 

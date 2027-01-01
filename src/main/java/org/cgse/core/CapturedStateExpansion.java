@@ -152,11 +152,11 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
     private void prepare() {
         if (entry == entries.size()) {
             if (!requestedTarget) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 requestedTarget = true; requireMaterial(target); return;
             }
             if (requiredSeeds.hasNext()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var seed = requiredSeeds.next();
                 if (seed.getValue() > 0) requireMaterial(seed.getKey());
                 return;
@@ -167,19 +167,19 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
         }
         var source = entries.get(entry++);
         for (var output : source.recipe().outputs()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             // Covers the frozen output references and temporary producer set.
             if (!reserve(128)) return;
         }
         if (!reserve(256)) return;
         var inputs = new ArrayList<Domain<K>>(); drafts.add(inputs);
         for (var input : source.recipe().inputs()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (!reserve(256)) return;
             var domain = new Domain<>(input); inputs.add(domain);
             var seenRules = new LinkedHashSet<String>();
             for (var candidate : input.candidates()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (!reserve(256)) return;
                 // Freeze original finite captures as well as derived candidates.
                 // No family callback remains in the nested catalog.
@@ -212,7 +212,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
         }
         K key = known.next();
         for (var family : rules.values()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (eligible(family, key)) { remember(key); return; }
         }
     }
@@ -230,7 +230,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
     private void expand() {
         if (use == uses.size()) { use = 0; state++; return; }
         var transition = uses.get(use++); var family = transition.family(); K before = states.get(state);
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (!eligible(family, before)) return;
         long capacity = family.capacity(before); K after = family.nominalAfterOne(before);
         long remaining = after != null && family.accepts(after) ? family.capacity(after) : 0;
@@ -246,7 +246,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
         // to solve the finite capture, never permission to unfold all wear.
         if (materialNeeds.contains(after)) boundary = true;
         for (var other : rules.values()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             // Follow changes that unlock another use rule, not every decrement
             // of a durability / charge counter accepted by the same rules.
             if (!eligible(other, before) && eligible(other, after)) { boundary = true; remember(after); return; }
@@ -260,7 +260,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
     private void splitTransitions(CapturedRecipe<K> recipe) {
         Domain<K> axis = null;
         for (var domain : drafts.get(freeze)) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (domain.candidates.size() <= 1) continue;
             if (axis != null || !domain.stateful ||
                     domain.original.multiplier() > 1 && recipe.mixed(domain.original)) return;
@@ -289,7 +289,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
             }
             for (var domain : drafts.get(freeze)) {
                 int size = domain == split ? 1 : domain.candidates.size();
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (!reserve(128L + 16L * size)) return;
                 var candidates = domain == split ? List.of(choices.next()) : List.copyOf(domain.candidates);
                 inputs.add(new CapturedRecipe.Input<>(domain.original.multiplier(), candidates, domain.original.mode()));
@@ -297,15 +297,15 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
             if (!reserve(256)) return;
             var produced = new LinkedHashSet<K>();
             for (var output : original.recipe().outputs()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (output.amount() > 0) produced.add(output.what());
             }
             for (var input : inputs) for (var candidate : input.candidates()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (candidate.remaining() != null) produced.add(candidate.remaining());
             }
             for (var key : produced) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (!reserve(160)) return;
                 producers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(expanded.size());
             }

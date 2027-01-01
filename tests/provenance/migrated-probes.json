@@ -2024,6 +2024,26 @@
       "provides_helper": true,
       "preserve_invocation": true,
       "required_arguments": 3
+    },
+    {
+      "id": "BudgetSmokeProbe-6942815cddd1",
+      "original_path": "probes/java/solver-remaining-20261003/BudgetSmokeProbe-6942815cddd1/BudgetSmokeProbe.java",
+      "replacement": "probes/maintained/BudgetSmokeProbe.java",
+      "class": "org.cgse.core.BudgetSmokeProbe",
+      "migration": "Use explicit primitive units in the million-operation mixed ledger check.",
+      "source_artifact_sha256": "6942815cddd18a6a26e1f60973f4bb77276ad54c33905584791640d5b2439b10",
+      "original_sha256_lf": "aae19e9dfe34c154e3ed90e187166a3343208e22af27408e2b42974c968a77de",
+      "isolated": true
+    },
+    {
+      "id": "LifecycleOracle-5ee66ce1478b",
+      "original_path": "probes/java/algorithm-review-20260928/LifecycleOracle-5ee66ce1478b/LifecycleOracle.java",
+      "replacement": "probes/maintained/LifecycleOracle.java",
+      "class": "org.cgse.core.LifecycleOracle",
+      "migration": "Check cancellation without debiting spin waits, retain work stealing, stock-scoped receipt replay and sparse warm-start cancellation checks.",
+      "source_artifact_sha256": "5ee66ce1478b15c134ffe8cf0f34bf3c45d9d4fffafe8b973e4045450788fa17",
+      "original_sha256_lf": "92f9f40554a156209aba46c0aad4b393eba000e35615dd8b5fd2f3a874c08f66",
+      "isolated": true
     }
   ]
 }

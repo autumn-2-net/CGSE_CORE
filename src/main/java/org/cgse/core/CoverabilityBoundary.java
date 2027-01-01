@@ -57,7 +57,7 @@ final class CoverabilityBoundary<K> implements AutoCloseable {
                 output = new ArrayList<>(keys.size());
             }
             while (input.size() < keys.size()) {
-                budget.check();
+                budget.charge(1);
                 K key = keys.get(input.size());
                 input.add(BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L)));
                 output.add(BigInteger.valueOf(recipe.outputs().getOrDefault(key, 0L)));

@@ -44,13 +44,13 @@ final class CountUnitFlow<K> implements AutoCloseable {
                 products = units.keySet().iterator();
                 tools = catalysts.entrySet().iterator();
             } else if (products.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 // A mandatory second product can make exporting existing
                 // target stock necessary. This certificate has one flow goal.
                 K key = products.next();
                 if (!key.equals(target) && model.goal(key).signum() > 0) return done = true;
             } else if (tools.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 // Read arcs must be immutable, already funded tools. A token
                 // moved by another edge could enable a necessary startup cycle.
                 var catalyst = tools.next();
@@ -69,7 +69,7 @@ final class CountUnitFlow<K> implements AutoCloseable {
     private boolean advanceRecipe() {
         var recipe = model.recipes.get(column);
         if (ports == null) {
-            budget.check();
+            budget.charge(1);
             if (recipe.batchSensitiveInputs()) return false;
             ports = recipe.inputs().entrySet().iterator();
             return true;
@@ -88,7 +88,7 @@ final class CountUnitFlow<K> implements AutoCloseable {
             source = destination = null;
             return true;
         }
-        budget.check();
+        budget.charge(1);
         var port = ports.next();
         K key = port.getKey();
         if (outputs) {

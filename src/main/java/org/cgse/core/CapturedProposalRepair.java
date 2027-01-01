@@ -47,14 +47,14 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
         try {
             long bytes = 1024L + 192L * previous.size();
             for (var count : previous.values()) {
-                budget.check();
+                budget.charge(1);
                 if (count.signum() < 0) return null;
                 bytes += (count.bitLength() + 7L) / 8;
             }
             if (!budget.tryReserve(bytes)) return null;
             repair.memory = bytes;
             for (var id : previous.keySet()) {
-                budget.check();
+                budget.charge(1);
                 int split = id.lastIndexOf('#');
                 if (split < 0) return null;
                 long extra = 192L + 4L * id.length();
@@ -96,7 +96,7 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
                     column = 0;
                 }
                 while (column < values.length) {
-                    budget.check();
+                    budget.charge(1);
                     counts.put(recipes.get(column).id(), values[column]);
                     column++;
                     if (budget.yieldRequested()) return false;
@@ -147,7 +147,7 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
                 lower = new BigInteger[recipes.size()];
             }
             while (column < lower.length) {
-                budget.check();
+                budget.charge(1);
                 lower[column] = previous.getOrDefault(recipes.get(column).id(), BigInteger.ZERO);
                 column++;
                 if (budget.yieldRequested()) return false;
@@ -181,7 +181,7 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
         int first = recipes.size() - selected.size();
         long inputs = 0;
         for (int i = first; i < recipes.size(); i++) {
-            budget.check();
+            budget.charge(1);
             inputs += recipes.get(i).inputs().size();
         }
         long scratch = 256L + 192L * inputs;
@@ -192,7 +192,7 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
                 var recipe = recipes.get(i);
                 BigInteger runs = null;
                 for (var input : recipe.inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = input.getKey();
                     long net = input.getValue() - recipe.outputs().getOrDefault(key, 0L);
                     if (net <= 0 || external.contains(key)) continue;
@@ -204,7 +204,7 @@ final class CapturedProposalRepair<K> implements AutoCloseable {
                 // Deplete a limiting resource in bulk, even for very large
                 // lots. Never credit outputs of an unverified firing.
                 for (var input : recipe.inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = input.getKey();
                     long net = input.getValue() - recipe.outputs().getOrDefault(key, 0L);
                     if (net > 0 && !external.contains(key))

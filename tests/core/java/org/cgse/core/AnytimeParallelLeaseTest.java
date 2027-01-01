@@ -54,7 +54,7 @@ public final class AnytimeParallelLeaseTest {
         for (int i = 0; i < 12; i++) {
             var next = queue.select();
             try (var turn = next.begin()) {
-                budget.check();
+                budget.charge(1);
                 trace.append(next.key());
             }
         }
@@ -87,7 +87,7 @@ public final class AnytimeParallelLeaseTest {
                 try (var owner = selected.begin()) {
                     var leaf = selected == group ? children.select() : selected;
                     try (var child = leaf == selected ? null : leaf.begin()) {
-                        budget.check();
+                        budget.charge(1);
                         if (i >= warmup) visits[leaf == active ? 0 : leaf == waiting ? 1 : 2]++;
                     }
                 }
@@ -119,13 +119,13 @@ public final class AnytimeParallelLeaseTest {
             try (var owner = selected.begin()) {
                 if (selected != family) {
                     peer++;
-                    budget.check();
+                    budget.charge(1);
                     continue;
                 }
                 try (var leaf = children.select().begin()) {
                     if (park) temporary.ready(true);
                     else temporary = children.add("new");
-                    budget.check();
+                    budget.charge(1);
                 }
                 if (park) temporary.ready(false);
                 else temporary.finish();
@@ -161,7 +161,7 @@ public final class AnytimeParallelLeaseTest {
             var ticket = queue.select();
             try (var turn = ticket.begin()) {
                 hits[(int) ticket.key()]++;
-                budget.check();
+                budget.charge(1);
             }
         }
         // 4096/64 + 320 gives exactly 128 units per competitor.
@@ -197,7 +197,7 @@ public final class AnytimeParallelLeaseTest {
                             if (budget.yieldRequested()) throw new AssertionError("No first transition");
                             int paid = 0;
                             do {
-                                budget.check();
+                                budget.charge(1);
                                 paid++;
                             } while (budget.continueTurn());
                             return paid;

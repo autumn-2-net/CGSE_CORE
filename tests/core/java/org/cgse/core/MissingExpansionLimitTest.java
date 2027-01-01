@@ -35,7 +35,7 @@ public final class MissingExpansionLimitTest {
             }
             try {
                 if (limit == PlanningStatus.Stop.MEMORY_LIMIT) budget.reserve(cap + 1);
-                else budget.check();
+                else budget.charge(1);
                 throw new AssertionError("No stop " + limit);
             } catch (PlanningBudget.Exhausted stop) {
                 check(stop.limit() == limit, "Wrong stop " + stop.limit());

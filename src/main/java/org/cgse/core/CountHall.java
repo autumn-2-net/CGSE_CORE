@@ -67,7 +67,7 @@ final class CountHall implements AutoCloseable {
             edge = 0;
         }
         if (group == graph.size()) return finish();
-        budget.check();
+        budget.charge(1);
         var choice = graph.get(group).get(edge++);
         if (upper[choice.variable()].signum() == 0) return false;
         int r = choice.resource();
@@ -141,7 +141,7 @@ final class CountHall implements AutoCloseable {
             reverse.add(new ArrayList<>());
         }
         for (int g = 0; g < graph.size(); g++) for (var e : graph.get(g)) {
-            budget.check();
+            budget.charge(1);
             forward.get(mates[g]).add(e.resource());
             reverse.get(e.resource()).add(mates[g]);
         }
@@ -152,7 +152,7 @@ final class CountHall implements AutoCloseable {
             pending.add(r);
         }
         while (!pending.isEmpty()) for (int r : reverse.get(pending.removeFirst())) {
-            budget.check();
+            budget.charge(1);
             if (!reachesFree.get(r)) {
                 reachesFree.set(r);
                 pending.addLast(r);
@@ -169,7 +169,7 @@ final class CountHall implements AutoCloseable {
             components[root] = root;
             pending.add(root);
             while (!pending.isEmpty()) for (int r : reverse.get(pending.removeFirst())) {
-                budget.check();
+                budget.charge(1);
                 if (components[r] < 0) {
                     components[r] = root;
                     pending.addLast(r);
@@ -191,7 +191,7 @@ final class CountHall implements AutoCloseable {
                 stack.push(~id);
                 var next = forward.get(id);
                 for (int i = next.size() - 1; i >= 0; i--) {
-                    budget.check();
+                    budget.charge(1);
                     if (!visited.get(next.get(i))) stack.push(next.get(i));
                 }
             }
@@ -202,7 +202,7 @@ final class CountHall implements AutoCloseable {
         var indices = new HashMap<ExactLinearProgram.Constraint, Integer>();
         int pairs = 0;
         for (int r = 0; r < rows.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var candidate = rows.get(r);
             indices.put(candidate, r);
             if (candidate.terms().size() == 2 && candidate.upper().equals(BigInteger.ONE) &&
@@ -214,7 +214,7 @@ final class CountHall implements AutoCloseable {
         Arrays.fill(owner, -1);
         Arrays.fill(resource, -1);
         for (int r = 0; r < rows.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var row = rows.get(r);
             if (!row.upper().equals(BigInteger.ONE.negate()) || row.terms().size() < 2 ||
                     row.terms().entrySet().stream().anyMatch(e -> !e.getValue().equals(BigInteger.ONE.negate()) || owner[e.getKey()] >= 0))
@@ -233,7 +233,7 @@ final class CountHall implements AutoCloseable {
         }
         if (pairs > 0) compilePairCapacities(pairs);
         for (int r = 0; r < rows.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var row = rows.get(r);
             if (!row.upper().equals(BigInteger.ONE) || row.terms().isEmpty() ||
                     row.terms().values().stream().anyMatch(c -> !c.equals(BigInteger.ONE)))
@@ -241,7 +241,7 @@ final class CountHall implements AutoCloseable {
             int distinct = -1;
             boolean useful = false, overlaps = false;
             for (int j : row.terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (owner[j] < 0) continue;
                 if (resource[j] >= 0) overlaps = true;
                 if (distinct < 0) distinct = owner[j];
@@ -253,7 +253,7 @@ final class CountHall implements AutoCloseable {
             row.terms().keySet().forEach(j -> { if (owner[j] >= 0) resource[j] = id; });
         }
         for (int j = active.nextSetBit(0); j >= 0; j = active.nextSetBit(j + 1)) if (owner[j] >= 0) {
-            budget.check();
+            budget.charge(1);
             if (resource[j] < 0) {
                 resource[j] = capacities.size();
                 capacities.add(axioms.size());
@@ -283,7 +283,7 @@ final class CountHall implements AutoCloseable {
         try {
             Map<Integer, Map<Integer, Integer>> adjacent = new TreeMap<>();
             for (int r = 0; r < rows.size(); r++) {
-                budget.check();
+                budget.charge(1);
                 var row = rows.get(r);
                 if (!row.upper().equals(BigInteger.ONE) || row.terms().size() != 2 ||
                         row.terms().values().stream().anyMatch(c -> !c.equals(BigInteger.ONE))) continue;
@@ -306,7 +306,7 @@ final class CountHall implements AutoCloseable {
                     int id = pending.removeFirst();
                     component.add(id);
                     for (int next : adjacent.get(id).keySet()) {
-                        budget.check();
+                        budget.charge(1);
                         if (!visited.get(next)) { visited.set(next); pending.add(next); }
                     }
                 }
@@ -340,9 +340,9 @@ final class CountHall implements AutoCloseable {
         while (!pending.isEmpty()) {
             int current = pending.removeFirst();
             augmentations++;
-            budget.check();
+            budget.charge(1);
             for (var edge : graph.get(current)) {
-                budget.check();
+                budget.charge(1);
                 int r = edge.resource();
                 if (r == forbidden || right.get(r)) continue;
                 right.set(r);
@@ -380,7 +380,7 @@ final class CountHall implements AutoCloseable {
             var row = axioms.get(index);
             bound = bound.add(row.upper());
             for (var e : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 terms.merge(e.getKey(), e.getValue(), BigInteger::add);
             }
         }
@@ -404,7 +404,7 @@ final class CountHall implements AutoCloseable {
         var premises = new ArrayList<CountProof.Row>();
         Map<Integer, BigInteger> factors = new TreeMap<>();
         for (var entry : parents.entrySet()) {
-            budget.check();
+            budget.charge(1);
             factors.put(premises.size(), entry.getValue());
             premises.add(axioms.get(entry.getKey()));
         }

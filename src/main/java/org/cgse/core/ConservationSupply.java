@@ -117,7 +117,7 @@ final class ConservationSupply<K> implements AutoCloseable {
                     }
                 }
             } else if (row == null) {
-                budget.check();
+                budget.charge(1);
                 if (activated != null && head == waveEnd) {
                     waveEnd = tail;
                     start = activated.size();
@@ -150,7 +150,7 @@ final class ConservationSupply<K> implements AutoCloseable {
     }
 
     private void input(Map.Entry<K, Long> input) {
-        budget.check();
+        budget.charge(1);
         long consumed = input.getValue() - row.configurationInputs().getOrDefault(input.getKey(), 0L);
         if (consumed == 0) return;
         BigInteger bound = limits.upper(input.getKey()).divide(BigInteger.valueOf(consumed));
@@ -158,7 +158,7 @@ final class ConservationSupply<K> implements AutoCloseable {
     }
 
     private void output(Map.Entry<K, Long> output) {
-        budget.check();
+        budget.charge(1);
         K key = output.getKey();
         int column = limits.ids.get(key);
         BigInteger bound = runs.multiply(BigInteger.valueOf(output.getValue()));

@@ -78,7 +78,7 @@ final class RefillBatchMixture<K> extends RefillCover<K> {
         if (phase == Phase.SUMMARY) return done = computation.step();
         if (memory == 0 && !reserve(4096L + 1024L * size)) return done = true;
         do {
-            if (phase != Phase.SEARCH) budget.check();
+            if (phase != Phase.SEARCH) budget.charge(1);
             switch (phase) {
                 case SCAN -> {
                     if (!scan(at++)) return done = true;

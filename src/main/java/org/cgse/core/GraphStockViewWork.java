@@ -116,10 +116,6 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         return service.search();
     }
 
-    private void check() {
-        budget.check();
-    }
-
     private void reserve(long bytes) {
         if (!budget.tryReserve(bytes)) throw Stopped.INSTANCE;
         memory += bytes;
@@ -141,11 +137,11 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             if (done) return true;
             boolean starting = !initialized;
             if (starting) {
-                check();
+                budget.charge(seeds.size());
                 reserve(1024L + 96L * seeds.size() + 128L * baseExcluded.size());
                 seeds = new LinkedHashMap<>(seeds);
                 for (String id : baseExcluded) {
-                    check();
+                    budget.charge(1);
                     excluded.add(id);
                 }
                 if (variant != Variant.CANONICAL) {
@@ -157,7 +153,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             if (ranking != null && !ranking.step()) return false;
             // Shared ranking visits already pay for every port. Charge
             // the view only when it enters its own work.
-            if (!starting && compiling == null && assignment == null) check();
+            budget.checkpoint();
             return advance();
         } catch (Stopped ignored) {
             done = true;
@@ -222,7 +218,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                 return false;
             }
             for (var entry : entryRepair.entries()) {
-                check();
+                budget.charge(1);
                 K key = entry.key();
                 if (!sourceHints.containsKey(key)) reserve(160);
                 sourceHints.put(key, entry.recipe());
@@ -296,7 +292,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             // Other selected sources stay intact; the full catalog is unchanged.
             boolean refined = entryRefined || unresolved != null && changeRegionSource(unresolved);
             for (K key : candidate.missingExact().keySet()) {
-                check();
+                budget.charge(1);
                 if (!compiler.producers(key).isEmpty() && stockLeaf(key)) {
                     reserve(96);
                     opened.add(key);
@@ -326,12 +322,12 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                 // A missing input only rejects this heuristic view. Trying a
                 // different consumer never contributes a full-catalog nogood.
                 for (var recipe : graph.recipes().values()) {
-                    check();
+                    budget.charge(1);
                     if (excluded.contains(recipe.id())) continue;
                     if (recipe.executionOutputs().containsKey(target)) {
                         boolean alternative = false;
                         for (var source : compiler.producers(target)) {
-                            check();
+                            budget.charge(1);
                             if (source != recipe && !excluded.contains(source.id())) {
                                 alternative = true;
                                 break;
@@ -340,7 +336,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                         if (!alternative) continue;
                     }
                     for (K key : recipe.inputs().keySet()) {
-                        check();
+                        budget.charge(1);
                         if (candidate.missingExact().containsKey(key)) {
                             reserve(96);
                             refined |= excluded.add(recipe.id());
@@ -467,7 +463,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             branch.reserve(160L * sourceHints.size());
             branch.sourceHints.putAll(sourceHints);
             for (var entry : triedSources.entrySet()) {
-                check();
+                budget.charge(1);
                 branch.reserve(160L + 96L * entry.getValue().size());
                 branch.triedSources.put(entry.getKey(), new HashSet<>(entry.getValue()));
                 copiedEntries += entry.getValue().size();
@@ -514,7 +510,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     private boolean changeRegionSource(GraphCompiler.Region<K> region) {
         for (var recipe : region.recipes()) {
             for (K output : recipe.executionOutputs().keySet()) {
-                check();
+                budget.charge(1);
                 if (graph.selected().get(output) == recipe && changeSources(java.util.List.of(output), true)) {
                     budget.note("stock_view", "repair_unresolved_region; recipes=" + region.recipes().size() + "; variant=" + variant);
                     return true;
@@ -527,13 +523,13 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     private boolean changeSources(Iterable<K> keys, boolean firstOnly) {
         boolean changed = false;
         for (K key : keys) {
-            check();
+            budget.charge(1);
             var source = graph.selected().get(key);
             if (source == null) continue;
             Set<String> tried = triedSources.get(key);
             if (tried != null && tried.contains(source.id())) continue;
             for (var other : compiler.producers(key)) {
-                check();
+                budget.charge(1);
                 if (other == source || excluded.contains(other.id()) || tried != null && tried.contains(other.id())) continue;
                 if (tried == null) {
                     reserve(160);

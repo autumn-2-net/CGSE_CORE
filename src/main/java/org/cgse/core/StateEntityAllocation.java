@@ -66,7 +66,7 @@ final class StateEntityAllocation<K> implements AutoCloseable {
         this.budget = budget; memory = bytes;
         this.demands = new ArrayList<>(demands); this.supplies = new ArrayList<>(supplies);
         this.demands.sort((a, b) -> {
-            budget.check();
+            budget.charge(1);
             int mode = Boolean.compare(a.mixed(), b.mixed());
             return mode != 0 ? mode : a.mixed() ? Integer.compare(a.slot(), b.slot()) : Long.compare(b.amount(), a.amount());
         });
@@ -74,14 +74,14 @@ final class StateEntityAllocation<K> implements AutoCloseable {
         // parallel. Capacity is a heuristic only, not a survival certificate.
         var scores = preference == null ? null : new HashMap<K, Integer>();
         if (scores != null) for (var supply : this.supplies) {
-            budget.check(); scores.put(supply.state(), preference.applyAsInt(supply.state()));
+            budget.charge(1); scores.put(supply.state(), preference.applyAsInt(supply.state()));
         }
         var losses = cost == null ? null : new HashMap<K, Long>();
         if (losses != null) for (var supply : this.supplies) {
-            budget.check(); losses.put(supply.state(), cost.applyAsLong(supply.state()));
+            budget.charge(1); losses.put(supply.state(), cost.applyAsLong(supply.state()));
         }
         this.supplies.sort((a, b) -> {
-            budget.check();
+            budget.charge(1);
             int order = scores == null ? 0 : Integer.compare(scores.get(a.state()), scores.get(b.state()));
             if (order == 0 && losses != null) order = Long.compare(losses.get(a.state()), losses.get(b.state()));
             return order != 0 ? order : Long.compare(b.capacity(), a.capacity());
@@ -91,12 +91,12 @@ final class StateEntityAllocation<K> implements AutoCloseable {
         remaining = new BigInteger[supplies.size()];
         BigInteger available = BigInteger.ZERO, needed = BigInteger.ZERO;
         for (int i = 0; i < this.supplies.size(); i++) {
-            budget.check(); remaining[i] = this.supplies.get(i).count(); available = available.add(remaining[i]);
+            budget.charge(1); remaining[i] = this.supplies.get(i).count(); available = available.add(remaining[i]);
             if (priorities != null) priorities[i] = scores.get(this.supplies.get(i).state());
             if (costs != null) costs[i] = losses.get(this.supplies.get(i).state());
         }
         int fixed = 0;
-        for (var demand : this.demands) { budget.check(); needed = needed.add(BigInteger.valueOf(demand.amount())); if (!demand.mixed()) fixed++; }
+        for (var demand : this.demands) { budget.charge(1); needed = needed.add(BigInteger.valueOf(demand.amount())); if (!demand.mixed()) fixed++; }
         indivisible = fixed; mixed = fixed;
         chosen = new int[fixed]; next = new int[fixed]; preferred = new int[fixed];
         Arrays.fill(chosen, -1); Arrays.fill(preferred, -2);
@@ -107,7 +107,7 @@ final class StateEntityAllocation<K> implements AutoCloseable {
     boolean step() {
         budget.checkpoint();
         if (done) return true;
-        budget.check();
+        budget.charge(1);
         if (packing != null) {
             if (!packing.step()) return false;
             boolean possible = packing.possible(); packing.close(); packing = null;
@@ -128,7 +128,7 @@ final class StateEntityAllocation<K> implements AutoCloseable {
         }
         if (depth == indivisible) {
             for (int i = 0; i < indivisible; i++) {
-                budget.check(); var demand = demands.get(i);
+                budget.charge(1); var demand = demands.get(i);
                 result.add(new Pick<>(demand.slot(), supplies.get(chosen[i]).state(), demand.amount()));
             }
             emitting = true; return false;
@@ -139,7 +139,7 @@ final class StateEntityAllocation<K> implements AutoCloseable {
             // the other assignments too: greedy bin packing is not complete.
             int best = -1;
             for (int i = 0; i < remaining.length; i++) {
-                budget.check();
+                budget.charge(1);
                 int order = best < 0 || priorities == null ? 0 : Integer.compare(priorities[i], priorities[best]);
                 if (order == 0 && best >= 0 && costs != null) order = Long.compare(costs[i], costs[best]);
                 if (remaining[i].compareTo(amount) >= 0 && (best < 0 || order < 0 ||

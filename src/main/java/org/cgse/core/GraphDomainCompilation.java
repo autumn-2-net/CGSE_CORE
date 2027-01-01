@@ -184,7 +184,7 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
             }
             budget.phase(PlanningBudget.Phase.BUILD);
             // The unit-flow cursor accounts for each of its own transitions.
-            if (phase != Stage.CONVERT) budget.compilationCheck();
+            if (phase != Stage.CONVERT) budget.compilationCharge(1);
             switch (phase) {
                 case TRAVERSE -> traverse();
                 case EXTRAS -> {

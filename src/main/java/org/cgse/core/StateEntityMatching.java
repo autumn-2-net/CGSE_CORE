@@ -95,11 +95,11 @@ final class StateEntityMatching<K> implements AutoCloseable {
         this.budget = budget; memory = bytes;
         this.demands = new ArrayList<>(demands); this.supplies = new ArrayList<>(supplies);
         this.demands.sort((a, b) -> {
-            budget.check();
+            budget.charge(1);
             int kind = Boolean.compare(!whole(a), !whole(b));
             return kind != 0 ? kind : Long.compare(b.amount(), a.amount());
         });
-        this.supplies.sort((a, b) -> { budget.check(); return Long.compare(b.capacity(), a.capacity()); });
+        this.supplies.sort((a, b) -> { budget.charge(1); return Long.compare(b.capacity(), a.capacity()); });
         width = supplies.size(); int count = demands.size(), indivisible = 0;
         allowed = new boolean[count * width]; flow = new long[allowed.length];
         priority = preference == null && cost == null ? null : new int[allowed.length];
@@ -110,15 +110,15 @@ final class StateEntityMatching<K> implements AutoCloseable {
         remaining = new BigInteger[width]; left = new long[count];
         BigInteger available = BigInteger.ZERO, needed = BigInteger.ZERO;
         for (int s = 0; s < width; s++) {
-            budget.check(); remaining[s] = this.supplies.get(s).count(); available = available.add(remaining[s]);
+            budget.charge(1); remaining[s] = this.supplies.get(s).count(); available = available.add(remaining[s]);
         }
         for (int d = 0; d < count; d++) {
-            budget.check(); var demand = this.demands.get(d);
+            budget.charge(1); var demand = this.demands.get(d);
             if (whole(demand)) indivisible++;
             needed = needed.add(BigInteger.valueOf(demand.amount()));
             left[d] = demand.amount();
             for (int s = 0; s < width; s++) {
-                budget.check(); allowed[d * width + s] = eligible.test(demand, this.supplies.get(s).state());
+                budget.charge(1); allowed[d * width + s] = eligible.test(demand, this.supplies.get(s).state());
                 partialEligibility |= !allowed[d * width + s];
                 if (scores != null) {
                     scores[s] = !allowed[d * width + s] ? Integer.MAX_VALUE : preference == null ? 0 : preference.applyAsInt(demand, this.supplies.get(s).state());
@@ -130,12 +130,12 @@ final class StateEntityMatching<K> implements AutoCloseable {
                 // Stable per-slot edge order is only a search preference. All
                 // allowed edges remain available to branches and augmentations.
                 Arrays.sort(order, (a, b) -> {
-                    budget.check(); int comparison = Integer.compare(scores[a], scores[b]);
+                    budget.charge(1); int comparison = Integer.compare(scores[a], scores[b]);
                     return comparison != 0 || costs == null ? comparison : Long.compare(costs[a], costs[b]);
                 });
                 int firstAllowed = -1;
                 for (int s = 0; s < width; s++) {
-                    budget.check(); int key = order[s]; priority[d * width + s] = key;
+                    budget.charge(1); int key = order[s]; priority[d * width + s] = key;
                     if (!allowed[d * width + key]) continue;
                     if (firstAllowed < 0) firstAllowed = key;
                     else if (nonMinimum != null) nonMinimum[d * width + key] = scores[key] != scores[firstAllowed] || costs != null && costs[key] != costs[firstAllowed];
@@ -155,7 +155,7 @@ final class StateEntityMatching<K> implements AutoCloseable {
     boolean step() {
         budget.checkpoint();
         if (done) return true;
-        budget.check();
+        budget.charge(1);
         if (costRepair != null) {
             if (!costRepair.step()) return false;
             costRepair.close(); costRepair = null;
@@ -191,7 +191,7 @@ final class StateEntityMatching<K> implements AutoCloseable {
             remaining[s] = remaining[s].subtract(use); chosen[depth++] = s;
             return false;
         }
-        while (unmet < demands.size() && left[unmet] == 0) { budget.check(); unmet++; }
+        while (unmet < demands.size() && left[unmet] == 0) { budget.charge(1); unmet++; }
         if (unmet == demands.size()) {
             if (relaxing) {
                 // Relaxed flow is only a necessary check. Restore the retained
@@ -199,7 +199,7 @@ final class StateEntityMatching<K> implements AutoCloseable {
                 relaxing = false; flowing = false; unmet = fixed;
                 resetFlow();
                 for (int d = 0; d < depth; d++) {
-                    budget.check(); int s = chosen[d];
+                    budget.charge(1); int s = chosen[d];
                     remaining[s] = remaining[s].subtract(BigInteger.valueOf(demands.get(d).amount()));
                 }
                 if (failedFlow) undoFixed();
@@ -208,13 +208,13 @@ final class StateEntityMatching<K> implements AutoCloseable {
             }
             preferenceLoss = false;
             for (int d = 0; d < demands.size(); d++) {
-                budget.check(); var demand = demands.get(d);
+                budget.charge(1); var demand = demands.get(d);
                 if (d < fixed) {
                     preferenceLoss |= nonMinimum != null && nonMinimum[d * width + chosen[d]];
                     result.add(new StateEntityAllocation.Pick<>(demand.slot(), supplies.get(chosen[d]).state(), demand.amount()));
                 }
                 else for (int s = 0; s < width; s++) {
-                    budget.check(); long use = flow[d * width + s];
+                    budget.charge(1); long use = flow[d * width + s];
                     if (use > 0) {
                         preferenceLoss |= nonMinimum != null && nonMinimum[d * width + s];
                         result.add(new StateEntityAllocation.Pick<>(demand.slot(), supplies.get(s).state(), use));
@@ -238,9 +238,9 @@ final class StateEntityMatching<K> implements AutoCloseable {
         // A failed flow only rejects this whole-key assignment. Restore its
         // residual inventory and continue the retained indivisible search.
         for (int d = fixed; d < demands.size(); d++) {
-            budget.check(); left[d] = demands.get(d).amount();
+            budget.charge(1); left[d] = demands.get(d).amount();
             for (int s = 0; s < width; s++) {
-                budget.check(); int edge = d * width + s;
+                budget.charge(1); int edge = d * width + s;
                 if (flow[edge] > 0) remaining[s] = remaining[s].add(BigInteger.valueOf(flow[edge]));
                 flow[edge] = 0;
             }
@@ -274,10 +274,10 @@ final class StateEntityMatching<K> implements AutoCloseable {
     }
 
     private void resetFlow() {
-        for (int s = 0; s < width; s++) { budget.check(); remaining[s] = supplies.get(s).count(); }
+        for (int s = 0; s < width; s++) { budget.charge(1); remaining[s] = supplies.get(s).count(); }
         for (int d = 0; d < demands.size(); d++) {
-            budget.check(); left[d] = demands.get(d).amount();
-            for (int s = 0; s < width; s++) { budget.check(); flow[d * width + s] = 0; }
+            budget.charge(1); left[d] = demands.get(d).amount();
+            for (int s = 0; s < width; s++) { budget.charge(1); flow[d * width + s] = 0; }
         }
     }
 
@@ -292,7 +292,7 @@ final class StateEntityMatching<K> implements AutoCloseable {
         // Avoid enqueuing displaced demands until such a path is ruled out.
         if (fixed == 0 && priority == null && width >= 8) {
             for (int s = 0; s < width; s++) {
-                budget.check();
+                budget.charge(1);
                 int edge = root * width + s;
                 if (!allowed[edge] || remaining[s].signum() == 0) continue;
                 long use = remaining[s].min(BigInteger.valueOf(left[root])).longValueExact();
@@ -308,26 +308,26 @@ final class StateEntityMatching<K> implements AutoCloseable {
             int d = queue[head++];
             for (int ordinal = 0; ordinal < width; ordinal++) {
                 int s = priority == null ? ordinal : priority[d * width + ordinal];
-                budget.check();
+                budget.charge(1);
                 if (!allowed[d * width + s] || parentSupply[s] != -1) continue;
                 parentSupply[s] = d;
                 if (remaining[s].signum() > 0) {
                     long use = remaining[s].min(BigInteger.valueOf(left[root])).longValueExact();
                     for (int v = d; v != root; ) {
-                        budget.check(); int previous = parentDemand[v];
+                        budget.charge(1); int previous = parentDemand[v];
                         use = Math.min(use, flow[v * width + previous]); v = parentSupply[previous];
                     }
                     remaining[s] = remaining[s].subtract(BigInteger.valueOf(use));
                     int to = s;
                     for (int v = d; ; ) {
-                        budget.check(); flow[v * width + to] = Math.addExact(flow[v * width + to], use);
+                        budget.charge(1); flow[v * width + to] = Math.addExact(flow[v * width + to], use);
                         if (v == root) break;
                         to = parentDemand[v]; flow[v * width + to] -= use; v = parentSupply[to];
                     }
                     left[root] -= use; return true;
                 }
                 for (int other = relaxing ? 0 : fixed; other < demands.size(); other++) {
-                    budget.check();
+                    budget.charge(1);
                     if (parentDemand[other] != -1 || flow[other * width + s] == 0) continue;
                     parentDemand[other] = s; queue[tail++] = other;
                 }
@@ -348,7 +348,7 @@ final class StateEntityMatching<K> implements AutoCloseable {
             if (deficit != null) return new Fragmentation(deficit.slots(), deficit.threshold(), deficit.available());
         }
         var slots = new ArrayList<Integer>();
-        for (var demand : demands) { budget.check(); slots.add(demand.slot()); }
+        for (var demand : demands) { budget.charge(1); slots.add(demand.slot()); }
         return new Fragmentation(List.copyOf(slots), 0, 0);
     }
 
@@ -359,13 +359,13 @@ final class StateEntityMatching<K> implements AutoCloseable {
         var slots = new ArrayList<Integer>();
         BigInteger required = BigInteger.ZERO, available = BigInteger.ZERO;
         for (int d = 0; d < demands.size(); d++) {
-            budget.check();
+            budget.charge(1);
             if (!totalShortage && parentDemand[d] == -1) continue;
             slots.add(demands.get(d).slot());
             required = required.add(BigInteger.valueOf(demands.get(d).amount()));
         }
         for (int s = 0; s < width; s++) for (int d = 0; d < demands.size(); d++) {
-            budget.check();
+            budget.charge(1);
             if ((totalShortage || parentDemand[d] != -1) && allowed[d * width + s]) {
                 available = available.add(supplies.get(s).count()); break;
             }

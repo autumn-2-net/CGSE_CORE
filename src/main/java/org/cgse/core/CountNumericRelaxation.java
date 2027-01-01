@@ -986,7 +986,7 @@ final class CountNumericRelaxation {
             }
             while (index < targets) {
                 int offset = (int) (operations % OPERATIONS_PER_UNIT);
-                if (offset == 0) budget.check();
+                if (offset == 0) budget.charge(1);
                 int batch = Math.min(targets - index, OPERATIONS_PER_UNIT - offset);
                 operations += batch;
                 int end = index + batch;
@@ -1040,7 +1040,7 @@ final class CountNumericRelaxation {
     // Charge the first scalar of each group. A continuation carries the paid
     // remainder, so a handoff does not pay twice or execute an unpaid prefix.
     static long scalar(long ticks, PlanningBudget budget) {
-        if (ticks % OPERATIONS_PER_UNIT == 0) budget.check();
+        if (ticks % OPERATIONS_PER_UNIT == 0) budget.charge(1);
         return ticks + 1;
     }
 

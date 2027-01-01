@@ -237,7 +237,7 @@ final class CountGroupedPartition implements CountContinuation {
             if (values == null) { retry(); return; }
             Bin target = bins.get((bin + attempt) % bins.size());
             for (int i = 0; i < values.length; i++) {
-                budget.check();
+                budget.charge(1);
                 int g = scalarOrder[i];
                 if (values[i].signum() < 0 || values[i].compareTo(left[g]) > 0)
                     throw new IllegalStateException("Reused scalar allocation stock");
@@ -269,7 +269,7 @@ final class CountGroupedPartition implements CountContinuation {
         return true;
     }
     private void charge() {
-        budget.check(); work++;
+        budget.charge(1); work++;
     }
     private void integer(BigInteger... values) {
         int bits = 0;

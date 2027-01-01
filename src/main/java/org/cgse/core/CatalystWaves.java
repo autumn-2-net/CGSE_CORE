@@ -50,7 +50,7 @@ final class CatalystWaves<K> implements AutoCloseable {
 
     boolean step() {
         for (int i = 0; i < 32; i++) {
-            budget.check();
+            budget.charge(1);
             if (current != null) {
                 if (quotes == null ? current.price() : current.size()) current = null;
             } else if (keys != null) {

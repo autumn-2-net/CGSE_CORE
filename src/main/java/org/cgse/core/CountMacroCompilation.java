@@ -164,7 +164,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                 } else if (links != null) {
                     if (links.step()) links = null;
                 } else if (sources.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var first = sources.next();
                     if (first.isOrdinary() && compiled.containsKey(first.id())) links = new Links(first);
                 } else if (groups.hasNext()) {
@@ -202,7 +202,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                     if (!ports.hasNext()) return true;
                     seam = ports.next();
                     if (opening) budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    else budget.check();
+                    else budget.charge(1);
                     if (first.inputs().containsKey(seam)) return false;
                     var consumersHere = index.consumers.get(seam);
                     if (consumersHere == null) return false;
@@ -225,7 +225,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                 // A prior contraction may have removed a later exit in this
                 // sweep. Do not build any body until the entire fan is live.
                 if (!opening && inspected < exits.size()) {
-                    budget.check();
+                    budget.charge(1);
                     var last = exits.get(inspected++);
                     if (!compiled.containsKey(last.id())) exits = null;
                     else if (!last.isOrdinary() || last.outputs().containsKey(seam)) refuse(last);
@@ -235,7 +235,7 @@ final class CountMacroCompilation<K> implements AutoCloseable {
                 var last = exits.get(next);
                 if (opening) {
                     if (returning == null) {
-                        budget.check();
+                        budget.charge(1);
                         if (!last.isOrdinary() || last.outputs().containsKey(seam) || seen.contains(last.id()))
                             return skip();
                         var out = last.outputs().keySet();

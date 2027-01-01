@@ -100,7 +100,7 @@ final class CountConditioning implements CountCursor.Proving {
             index = new CountSupportIndex(lower.length, live.cardinality(), rows, budget);
         }
         if (cursor < original.size()) {
-            budget.check();
+            budget.charge(1);
             var row = original.get(cursor++);
             if (stages == 0) {
                 long bytes = 256L * (1L + row.terms().size());
@@ -154,7 +154,7 @@ final class CountConditioning implements CountCursor.Proving {
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         BigInteger bound = row.upper(), maximum = BigInteger.ZERO;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             BigInteger a = term.getValue();
             if (!live.get(id)) bound = bound.subtract(a.multiply(lower[id]));

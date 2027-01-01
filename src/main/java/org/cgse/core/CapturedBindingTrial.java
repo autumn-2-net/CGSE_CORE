@@ -71,7 +71,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
     GraphRecipe<K> add(int index, CapturedCatalog.Entry<K> source, CapturedRecipeDomain<K> choices,
                        BigInteger ordinal, BigInteger runs, GraphRecipe<K> fixed) {
         if (runs != null && runs.signum() <= 0) throw new IllegalArgumentException("Nonpositive recovered count");
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         reserve(384L + 2L * source.id().length() + ordinal.bitLength());
         String id = source.id() + "#" + ordinal;
         if (ordered != null) {
@@ -143,7 +143,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
         reserve(512L + 320L * loans.size());
         var funded = new LinkedHashMap<K, BigInteger>();
         for (var gap : loans.entrySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             funded.put(gap.getKey(), PlanningInventory.exactAmount(stock, gap.getKey()).add(gap.getValue()));
         }
         include(funded, stock, target);
@@ -157,7 +157,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
     }
 
     private void include(Map<K, BigInteger> view, Map<K, Long> stock, K key) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (view.containsKey(key) || !stock.containsKey(key)) return;
         reserve(320L);
         view.put(key, PlanningInventory.exactAmount(stock, key));
@@ -167,7 +167,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
     GraphPlan<K> bill(GraphPlan<K> plan, Map<K, Long> stock, Set<K> external, Map<K, BigInteger> loans) {
         var gaps = new ReceiptAmounts<K, BigInteger>();
         for (var use : plan.initialExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var key = use.getKey();
             if (external.contains(key)) continue;
             var gap = use.getValue().subtract(PlanningInventory.exactAmount(stock, key));

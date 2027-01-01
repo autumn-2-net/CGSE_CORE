@@ -156,7 +156,7 @@ public final class CountPeriodContinuationTest {
         }
         try (var model = CountScheduleInput.fixed(recipes, Map.of("T", BigInteger.valueOf(target)), stock, Set.of(), budget);
              var window = CountPeriodWindow.create(model, counts, incidences, BigInteger.ONE, budget)) {
-            while (!window.step()) budget.check();
+            while (!window.step()) budget.charge(1);
             if ((window.result() != null) != funded)
                 throw new AssertionError("stock=" + stock + " funded=" + funded + " first=" +
                         recipes.get(0).id() + " " + budget.diagnostics());

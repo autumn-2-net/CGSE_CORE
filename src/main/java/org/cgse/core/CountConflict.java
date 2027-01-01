@@ -27,7 +27,7 @@ record CountConflict(List<ExactLinearProgram.Constraint> assumptions) {
         for (var row : assumptions) {
             BigInteger maximum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger bound = term.getValue().signum() > 0 ? upper[term.getKey()] : lower[term.getKey()];
                 if (bound == null) return false;
                 maximum = maximum.add(term.getValue().multiply(bound));
@@ -45,7 +45,7 @@ record CountConflict(List<ExactLinearProgram.Constraint> assumptions) {
         for (var row : assumptions) {
             BigInteger minimum = BigInteger.ZERO, maximum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = term.getKey();
                 BigInteger low = term.getValue().signum() > 0 ? lower[id] : upper[id];
                 BigInteger high = term.getValue().signum() > 0 ? upper[id] : lower[id];

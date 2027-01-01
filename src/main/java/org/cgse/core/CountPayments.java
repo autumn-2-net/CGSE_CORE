@@ -361,7 +361,7 @@ final class CountPayments<K> implements AutoCloseable {
                 }
                 return true;
             }
-            budget.check();
+            budget.charge(1);
             var key = orderGaps.next();
             var node = order == null ? null : order.get(key);
             carrier |= node != null && node.cycle && !external.contains(key);
@@ -647,7 +647,7 @@ final class CountPayments<K> implements AutoCloseable {
         if (defer) {
             if (outstanding == null) outstanding = paid.missingExact().keySet().iterator();
             while (outstanding.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 if (!compiler.producers(outstanding.next()).isEmpty()) return finish(paid);
                 if (!budget.continueTurn()) return false;
             }

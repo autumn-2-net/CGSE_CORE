@@ -111,7 +111,7 @@ final class CountPackingExchange implements AutoCloseable, CountPackingPartition
                 long magnitude = Math.abs(b[r]);
                 if (a[r].length != size || b[r] <=  - (1L << 60) || b[r] >= 1L << 60) throw new IllegalArgumentException("Exchange row range");
                 for (int i = 0; i < size; i++) {
-                    budget.check();
+                    budget.charge(1);
                     long v = a[r][i];
                     if (v <=  - (1L << 60) || v >= 1L << 60 || Math.abs(v) >= (1L << 60) - magnitude) throw new IllegalArgumentException("Exchange activity range");
                     magnitude += Math.abs(v);

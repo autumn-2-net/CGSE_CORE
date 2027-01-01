@@ -222,7 +222,7 @@ final class PartialOrder<K> implements AutoCloseable, PlanningBudget.Reclaimable
                     if (!enabled.get(action)) needs = actions.apply(action).required().entrySet().iterator();
                 }
                 while (needs != null && needs.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var port = needs.next();
                     if (!external.contains(port.getKey()) && stock.apply(port.getKey()).compareTo(port.getValue()) < 0) {
                         missing = port.getKey();
@@ -232,7 +232,7 @@ final class PartialOrder<K> implements AutoCloseable, PlanningBudget.Reclaimable
                 }
                 needs = null;
                 while (other >= 0 && left > 0) {
-                    budget.check();
+                    budget.charge(1);
                     // An omitted action must commute with enabled members.
                     // For a disabled member include ALL ways to pay one missing port.
                     if (enabled.get(action) ? !independent(action, other) :
@@ -261,7 +261,7 @@ final class PartialOrder<K> implements AutoCloseable, PlanningBudget.Reclaimable
 
     private static <K> boolean preserves(SequenceSummary<K> a, SequenceSummary<K> b, boolean skipShared, PlanningBudget budget) {
         for (var port : a.delta().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = port.getKey();
             if (port.getValue().signum() == 0 || skipShared && b.delta(key).signum() != 0) continue;
             BigInteger need = a.required(key).max(b.required(key));

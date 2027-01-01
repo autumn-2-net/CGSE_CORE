@@ -52,7 +52,7 @@ public final class AnytimeViewRotationTest {
                     if (next == peer) {
                         paid++;
                         external++;
-                        budget.check();
+                        budget.charge(1);
                         continue;
                     }
                     owner.focus(focus);

@@ -121,7 +121,7 @@ final class CountRecurrence<K> implements AutoCloseable {
             BigInteger interior = insertion(middle, ratio);
             if (interior != null) cuts.add(interior);
             for (BigInteger before : cuts) {
-                budget.check();
+                budget.charge(1);
                 BigInteger after = ratio.subtract(before);
                 SequenceSummary<K> candidate = middle;
                 if (before.signum() > 0) candidate = scale(summary, before).then(candidate);
@@ -149,7 +149,7 @@ final class CountRecurrence<K> implements AutoCloseable {
 
     private boolean funded(SequenceSummary<K> candidate) {
         for (var entry : candidate.required().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!model.external.contains(entry.getKey()) && entry.getValue().compareTo(PlanningInventory.exactAmount(model.stock, entry.getKey())) > 0) return false;
         }
         return true;
@@ -162,7 +162,7 @@ final class CountRecurrence<K> implements AutoCloseable {
         Set<K> keys = summary.keys();
         keys.addAll(middle.keys());
         for (K key : keys) if (!model.external.contains(key)) {
-            budget.check();
+            budget.charge(1);
             BigInteger stock = PlanningInventory.exactAmount(model.stock, key);
             BigInteger delta = summary.delta(key), loss = delta.negate().max(BigInteger.ZERO);
             // Prefix, insertion, suffix requirements are affine in a whenever
@@ -196,7 +196,7 @@ final class CountRecurrence<K> implements AutoCloseable {
         if (times.equals(BigInteger.ONE)) return source;
         Map<K, BigInteger> required = new LinkedHashMap<>(), delta = new LinkedHashMap<>(), peak = new LinkedHashMap<>();
         for (K key : source.keys()) {
-            budget.check();
+            budget.charge(1);
             BigInteger change = source.delta(key);
             required.put(key, source.required(key).add(change.negate().max(BigInteger.ZERO).multiply(times.subtract(BigInteger.ONE))));
             delta.put(key, change.multiply(times));
@@ -208,7 +208,7 @@ final class CountRecurrence<K> implements AutoCloseable {
     private int depth(PlanStep step) {
         Integer known = depths.get(step);
         if (known != null) return known;
-        budget.check();
+        budget.charge(1);
         int result = 0;
         if (step instanceof PlanStep.Repeat repeat) result = 1 + depth(repeat.body());
         else if (step instanceof PlanStep.Sequence sequence)

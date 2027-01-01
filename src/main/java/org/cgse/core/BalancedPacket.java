@@ -74,7 +74,7 @@ final class BalancedPacket<K> implements AutoCloseable {
     private void scan(int size) { budget.operations(SCAN, 0, size); }
 
     private boolean add(Action action, K key, long delta) {
-        budget.check();
+        budget.charge(1);
         Row row = materials.get(key);
         if (row == null) {
             row = new Row();

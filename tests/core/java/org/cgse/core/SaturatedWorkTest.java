@@ -24,16 +24,20 @@ public final class SaturatedWorkTest {
             } else {
                 budget.compilationCharge(Long.MAX_VALUE / PlanningBudget.WORK_SCALE);
                 for (int i = 0; i < 3; i++) budget.compilationScan();
-                if (budget.remainingCompilationWork() == 0) throw new AssertionError("Premature saturation");
+                // The ledger advertises whole units. Three fractional scans fit,
+                // but a fourth would cross the reserved overflow sentinel.
+                if (budget.workRejected() || budget.remainingCompilationWork() != 0 ||
+                        budget.admittedTicks(true) != Long.MAX_VALUE - 3)
+                    throw new AssertionError("Fractional capacity was misreported");
                 refused(budget::compilationScan);
             }
-            refused(budget::compilationCheck);
+            refused(() -> budget.compilationCharge(1));
             refused(() -> budget.compilationCharge(0));
             if (budget.remainingCompilationWork() != 0 || budget.threadTicks() - before != Long.MAX_VALUE ||
                     budget.compilationWork() != PlanningBudget.units(Long.MAX_VALUE))
                 throw new AssertionError("Saturated compilation grant or worker debit");
             if (budget.remainingWork() != 7 || !budget.tryCacheCharge(1)) throw new AssertionError("Foreign debit");
-            budget.check();
+            budget.charge(1);
             if (budget.searchWork() != 1 || budget.remainingWork() != 6 || budget.remainingCompilationWork() != 0)
                 throw new AssertionError("Other account revived compilation");
         }

@@ -28,7 +28,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
         this.budget = budget;
         long bytes = 1024L + 32L * actions.size();
         for (var action : actions) {
-            budget.check();
+            budget.charge(1);
             bytes += 256L * action.required().size();
         }
         if (budget.tryReserve(bytes)) memory = bytes;
@@ -48,7 +48,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
         change = new int[actions.size()];
         for (int i = 0; i < actions.size(); i++) if (remaining[i].signum() > 0) {
             for (var need : actions.get(i).required().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var k = need.getKey();
                 if (model.external.contains(k)) continue;
                 boolean returns = paths != null && paths.connected(i, k);
@@ -58,7 +58,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
         }
         if (paths != null) { paths.close(); paths = null; }
         for (var list : consumers.values()) list.sort((a, b) -> {
-            budget.check();
+            budget.charge(1);
             return a.threshold.compareTo(b.threshold);
         });
         return true;
@@ -73,14 +73,14 @@ final class CountScheduleOrder<K> implements AutoCloseable {
                 var list = entry.getValue();
                 int first = above(list, held.getOrDefault(entry.getKey(), BigInteger.ZERO));
                 for (int i = first; i < list.size(); i++) {
-                    budget.check();
+                    budget.charge(1);
                     blocked[list.get(i).action]++;
                 }
             }
         }
         while (cursor < remaining.length) {
             int i = cursor++;
-            budget.check();
+            budget.charge(1);
             if (blocked[i] == 0 && remaining[i].signum() > 0 && (!visited.get(i) || cyclic.get(i)))
                 score(i, held, remaining);
             if (budget.yieldRequested() && cursor < remaining.length) return PENDING;
@@ -92,7 +92,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
     private int above(List<Need> list, BigInteger amount) {
         int lo = 0, hi = list.size();
         while (lo < hi) {
-            budget.check();
+            budget.charge(1);
             int mid = (lo + hi) >>> 1;
             if (list.get(mid).threshold.compareTo(amount) > 0) hi = mid;
             else lo = mid + 1;
@@ -104,7 +104,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
     // status. Combine simultaneous debits and credits before scoring.
     private void score(int i, Map<K, BigInteger> held, BigInteger[] remaining) {
         for (var delta : actions.get(i).delta().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var list = consumers.get(delta.getKey());
             int sign = delta.getValue().signum();
             if (list == null || sign == 0) continue;
@@ -113,7 +113,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
             int start = above(list, old.min(next));
             var high = old.max(next);
             for (int p = start; p < list.size() && list.get(p).threshold.compareTo(high) <= 0; p++) {
-                budget.check();
+                budget.charge(1);
                 int j = list.get(p).action;
                 change[j] -= sign;
                 touched.set(j);
@@ -124,7 +124,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
         boolean last = remaining[i].equals(BigInteger.ONE);
         int cycles = last && cyclic.get(i) ? -1 : 0, unlocked = 0;
         for (int j = touched.nextSetBit(0); j >= 0; j = touched.nextSetBit(j + 1)) {
-            budget.check();
+            budget.charge(1);
             if (remaining[j].signum() > 0 && (!last || j != i)) {
                 int gain = (blocked[j] + change[j] == 0 ? 1 : 0) - (blocked[j] == 0 ? 1 : 0);
                 unlocked += gain;
@@ -149,7 +149,7 @@ final class CountScheduleOrder<K> implements AutoCloseable {
             var list = consumers.get(delta.getKey());
             if (list == null) continue;
             for (int p = list.size() - 1; p >= 0; p--) {
-                budget.check();
+                budget.charge(1);
                 var need = list.get(p);
                 if (need.action == action || !need.returns || remaining[need.action].signum() == 0) continue;
                 var spare = held.getOrDefault(delta.getKey(), BigInteger.ZERO).subtract(need.threshold);

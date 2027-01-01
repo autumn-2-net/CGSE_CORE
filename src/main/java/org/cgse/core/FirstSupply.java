@@ -168,7 +168,7 @@ final class FirstSupply<K> {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 if (!covers(required.next())) return true;
             } else if (support.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var entry = support.next();
                 estimate += 384L + 192L * entry.executionOutputs().size();
                 required = entry.inputs().keySet().iterator();

@@ -41,7 +41,7 @@ final class CountRepairDomains implements AutoCloseable {
      * entries survives a restart. A stalled probe conveys no proof. */
     boolean step() {
         if (done || fixed.isEmpty() || rows.isEmpty()) return true;
-        budget.check();
+        budget.charge(1);
         if (memory == 0) {
             long bytes = 1024L + 256L * lower.length;
             if (!budget.tryReserve(bytes)) return true;

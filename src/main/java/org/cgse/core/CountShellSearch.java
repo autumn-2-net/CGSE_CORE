@@ -64,7 +64,7 @@ final class CountShellSearch<K> implements CountShellCompilation.Proposal {
 
     private boolean advance() {
         if (residual == null) return compile();
-        budget.check();
+        budget.charge(1);
         if (search != null) {
             if (!search.step()) return false;
             candidate = search.result();

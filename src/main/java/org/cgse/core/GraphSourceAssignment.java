@@ -66,7 +66,13 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
             }
             return consider(ranking);
         }
-        budget.check();
+        // No final debit to observe the exhausted worklist. A first visit
+        // still has to admit the target, even with no pending keys yet.
+        if (memory != 0 && producers == null && pending.isEmpty() && !seedKeys.hasNext()) {
+            budget.checkpoint();
+            return done = true;
+        }
+        budget.charge(1);
         if (memory == 0 && !require(target, amount)) return done = true;
         if (seedKeys.hasNext()) {
             K next = seedKeys.next();
@@ -74,7 +80,6 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
             return false;
         }
         if (producers == null) {
-            if (pending.isEmpty()) return done = true;
             key = pending.removeFirst();
             if (leaf.test(key)) return false;
             var sources = compiler.producers(key);
@@ -143,7 +148,7 @@ final class GraphSourceAssignment<K> implements AutoCloseable {
     private boolean expand() {
         boolean resumed = inputs.key != null;
         while (inputs.hasNext()) {
-            budget.check();
+            budget.charge(1);
             inputs.next();
             // Saturation only ranks sources. The model and physical replay use exact amounts.
             long estimate = runs > Long.MAX_VALUE / inputs.amount ? Long.MAX_VALUE : runs * inputs.amount;

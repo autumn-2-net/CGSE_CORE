@@ -135,7 +135,7 @@ final class CountSupportIndex {
         for (int i : s.groups) present.set(i);
         for (int i : s.groups) {
             for (var r = head[i]; r != null; r = r.next) {
-                budget.check();
+                budget.charge(1);
                 if (r == s) same += r.directions;
                 else if (r.size < s.size && contains(present, r.groups)) same += r.directions;
             }

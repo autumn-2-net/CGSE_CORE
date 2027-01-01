@@ -269,7 +269,7 @@ final class CountDemandProjection implements AutoCloseable {
                 repairFeedback();
                 return false;
             }
-            hit();
+            budget.checkpoint();
             switch (phase) {
                 case 0 -> {
                     if (!queue.isEmpty() && !stalled()) propagateNext();
@@ -294,7 +294,7 @@ final class CountDemandProjection implements AutoCloseable {
                             coupled.close();
                             coupled = null;
                         }
-                    } else if (block < blocks.size()) eliminate(blocks.get(block++));
+                    } else if (block < blocks.size()) { hit(); eliminate(blocks.get(block++)); }
                     else {
                         retained = null;
                         cursor = 0;
@@ -306,6 +306,7 @@ final class CountDemandProjection implements AutoCloseable {
                         // The eliminated equalities already hold identically
                         // in the rational expressions. Substituting them again
                         // can build a wide intermediate just to obtain 0 <= 0.
+                        budget.charge(1);
                         int r = cursor++;
                         if (!equalities.get(r)) project(rows.get(r));
                     }
@@ -313,6 +314,7 @@ final class CountDemandProjection implements AutoCloseable {
                 }
                 case 3 -> {
                     if (cursor < variables) {
+                        budget.charge(1);
                         int v = cursor++;
                         if (canonical[v] == v && pivot[v] >= 0) {
                             var source = expressions.get(v);
@@ -345,9 +347,12 @@ final class CountDemandProjection implements AutoCloseable {
                 case 5 -> {
                     if (sweep != null) {
                         if (sweep.step()) { validation = 0; phase = 6; }
-                    } else if (tail != null && tail.preparing()) {
+                    } else if (tail != null && !tail.complete()) {
+                        budget.charge(1);
+                        tail.preparing();
                         return false;
                     } else if (queued.isEmpty() && tail != null && tail.pending()) {
+                        budget.charge(1);
                         int row = tail.nextRow();
                         if (row >= 0) repair(row);
                     } else if (queued.isEmpty()) {
@@ -373,6 +378,7 @@ final class CountDemandProjection implements AutoCloseable {
                                     i -> original.get(i).terms().keySet());
                         }
                     } else {
+                        budget.charge(1);
                         int row = repairOrder == null ? pop() : repairOrder.next();
                         if (!defer(row)) repair(row);
                     }
@@ -1857,7 +1863,7 @@ final class CountDemandProjection implements AutoCloseable {
     }
     private int pop() { int row = queue.removeFirst(); queued.clear(row); return row; }
     private void hit() {
-        budget.check();
+        budget.charge(1);
     }
     private void reserve(long bytes) { if (!budget.tryReserve(bytes)) throw new Limit(); memory += bytes; }
     BigInteger[] result() { return result; }

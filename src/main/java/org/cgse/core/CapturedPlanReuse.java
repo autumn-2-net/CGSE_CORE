@@ -198,7 +198,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                         if (!rewrite.step()) return false;
                         steps = rewrite.take(bytes -> memory += bytes);
                     }
-                    budget.check();
+                    budget.charge(1);
                     word = new GraphPlan<>(order.target(), order.amount(), preserve, steps, bindings,
                             previous.initialExact(), previous.seeds(), Map.of(),
                             PlanningStatus.funded(), 0, 0);
@@ -207,7 +207,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 }
                 case 3 -> {
                     if (!verification.step()) return false;
-                    budget.check();
+                    budget.checkpoint();
                     if (order.force()) {
                         production = new ForceCraftProof<>(word, verification, order.required(), budget);
                         phase = 4;
@@ -215,14 +215,14 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
                 }
                 case 4 -> {
                     if (!production.step()) return false;
-                    budget.check();
+                    budget.checkpoint();
                     if (!production.proved()) return decline("force_craft_" + production.outcome(),
                             production.feedback() == CandidateFeedback.INCONCLUSIVE);
                     return checkStartup();
                 }
                 case 5 -> {
                     if (!startup.step()) return false;
-                    budget.check();
+                    budget.checkpoint();
                     if (!startup.accepted()) return decline("seed_startup_" + startup.reason(), true);
                     return accept();
                 }
@@ -314,7 +314,7 @@ final class CapturedPlanReuse<K> implements AutoCloseable {
 
     private boolean install(Decoded<K> candidate) {
         // The current order constructs its own binding and coverage tables.
-        budget.check();
+        budget.charge(1);
         var current = candidate.contract().current();
         String prior = selection.expected().id();
         if (!current.id().equals(prior)) renamed.put(prior, current.id());

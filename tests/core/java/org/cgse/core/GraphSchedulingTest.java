@@ -26,19 +26,19 @@ public final class GraphSchedulingTest {
         var clock = new AtomicLong();
         var disabled = new PlanningBudget(0, 10, 100, () -> false, clock::get);
         clock.set(30_000_000_000L);
-        disabled.check();
+        disabled.charge(1);
         check(disabled.waitingNanos() == 30_000_000_000L, "Queue clock lost");
         clock.addAndGet(30_000_000_000L);
-        disabled.check();
+        disabled.charge(1);
         check(disabled.runningWallNanos() == 30_000_000_000L, "0 must disable timeout, not elapsed accounting");
         var timeout = new PlanningBudget(10, 10, 100, () -> false, clock::get);
         clock.addAndGet(1_000_000_000L);
-        timeout.check();
+        timeout.charge(1);
         clock.addAndGet(10_000_000L);
-        expect(PlanningStatus.Stop.TIMEOUT, timeout::check);
+        expect(PlanningStatus.Stop.TIMEOUT, timeout::checkpoint);
         var search = new PlanningBudget(0, 1, 100, () -> false, clock::get);
-        search.check();
-        expect(PlanningStatus.Stop.SEARCH_LIMIT, search::check);
+        search.charge(1);
+        expect(PlanningStatus.Stop.SEARCH_LIMIT, () -> search.charge(1));
         search.reserve(100);
         expect(PlanningStatus.Stop.MEMORY_LIMIT, () -> search.reserve(1));
         check(search.reservedBytes() == 100, "Failed reservation leaked memory");
@@ -59,7 +59,10 @@ public final class GraphSchedulingTest {
                         started.countDown();
                         await(release);
                     }
-                    while (slice.next()) if (progress.incrementAndGet() == 1000) return true;
+                    while (slice.nextUncharged()) {
+                        slice.budget().charge(1);
+                        if (progress.incrementAndGet() == 1000) return true;
+                    }
                     return false;
                 }
 
@@ -96,7 +99,7 @@ public final class GraphSchedulingTest {
                     cancelledStarted.countDown();
                     await(stop);
                     try {
-                        slice.budget().check();
+                        slice.budget().charge(1);
                     } catch (java.util.concurrent.CancellationException expected) {
                         observed.countDown();
                         throw expected;

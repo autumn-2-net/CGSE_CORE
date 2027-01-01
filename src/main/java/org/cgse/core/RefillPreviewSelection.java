@@ -48,7 +48,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
 
         boolean step() {
             while (pending.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 if (producer.test(pending.next())) manufactured++;
                 if (!budget.continueTurn()) return false;
             }
@@ -138,7 +138,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
                     if (index < 0) return true;
                 } else {
                     if (floor != null) {
-                        budget.check();
+                        budget.charge(1);
                         var cost = floor.debit(value.getKey(), value.getValue());
                         if (cost == null || cost.compareTo(due) > 0) {
                             if (index < 0) return true;

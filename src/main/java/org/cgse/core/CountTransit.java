@@ -91,7 +91,7 @@ final class CountTransit implements CountContinuation {
                 anchors = side.get(violations.get(row++)).terms().entrySet().iterator();
             }
             var entry = anchors.next();
-            budget.check();
+            budget.charge(1);
             int start = entry.getValue().signum() < 0 ? entry.getKey() : ~entry.getKey();
             if (slack(start).signum() > 0 && path(start) && descend()) {
                 progress++;
@@ -109,7 +109,7 @@ final class CountTransit implements CountContinuation {
             int n = 0;
             compact = new int[lower.length];
             for (int j = 0; j < lower.length; j++) {
-                budget.check();
+                budget.charge(1);
                 if (upper[j] == null) return false;
                 compact[j] = lower[j].equals(upper[j]) ? -1 : n++;
             }
@@ -182,11 +182,11 @@ final class CountTransit implements CountContinuation {
         var terms = new LinkedHashMap<Integer, BigInteger>();
         var bound = row.upper();
         int signs = 0;
-        budget.check();
+        budget.charge(1);
         for (var e : row.terms().entrySet()) {
             int j = e.getKey();
             var a = e.getValue();
-            budget.check();
+            budget.charge(1);
             if (a.signum() == 0) continue;
             if (compact[j] < 0) bound = bound.subtract(a.multiply(lower[j]));
             else {
@@ -229,7 +229,7 @@ final class CountTransit implements CountContinuation {
         var row = side.get(i);
         var v = row.upper().negate();
         for (var e : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             effects.get(e.getKey()).add(new Effect(i, e.getValue()));
             v = v.add(point[e.getKey()].multiply(e.getValue()));
         }
@@ -320,7 +320,7 @@ final class CountTransit implements CountContinuation {
             int e = cycle[i];
             cap = cap.min(slack(e));
             for (var effect : effects.get(e < 0 ? ~e : e)) {
-                budget.check();
+                budget.charge(1);
                 int r = effect.row;
                 if (slope[r] == null) {
                     touched[affected++] = r;
@@ -332,13 +332,13 @@ final class CountTransit implements CountContinuation {
         var step = minimum(cap);
         if (step.signum() <= 0) return false;
         for (int i = 0; i < length; i++) {
-            budget.check();
+            budget.charge(1);
             int e = cycle[i];
             if (e < 0) point[~e] = point[~e].subtract(step);
             else point[e] = point[e].add(step);
         }
         for (int i = 0; i < affected; i++) {
-            budget.check();
+            budget.charge(1);
             int r = touched[i];
             gap[r] = gap[r].add(slope[r].multiply(step));
         }
@@ -353,7 +353,7 @@ final class CountTransit implements CountContinuation {
         int n = 0;
         BigInteger derivative = BigInteger.ZERO;
         for (int i = 0; i < affected; i++) {
-            budget.check();
+            budget.charge(1);
             int r = touched[i];
             var a = slope[r];
             if (gap[r].signum() > 0 || gap[r].signum() == 0 && a.signum() > 0) derivative = derivative.add(a);
@@ -370,7 +370,7 @@ final class CountTransit implements CountContinuation {
         });
         for (int i = 0; i < n; i++) {
             int r = touched[i];
-            budget.check();
+            budget.charge(1);
             derivative = derivative.add(slope[r].abs());
             if (derivative.signum() < 0) continue;
             var qr = gap[r].abs().divideAndRemainder(slope[r].abs());

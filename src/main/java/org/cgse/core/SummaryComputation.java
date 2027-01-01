@@ -130,7 +130,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
         // once, even when the caller processes one port at a time.
         while (frame.spanRecipe != null) {
             if (frame.ports.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 foldPort(frame);
                 if (!budget.continueTurn()) return false;
             } else if (frame.debiting) {
@@ -148,8 +148,8 @@ public final class SummaryComputation<K> implements AutoCloseable {
                 }
             }
         }
-        budget.check();
         if (frame.cached != null) {
+            budget.checkpoint();
             complete(frame.cached);
             return result != null;
         }
@@ -162,12 +162,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
                 frame.step instanceof PlanStep.Sequence s && s.children().size() == 1 ? s.children().get(0) : null;
         if (identity != null && (frame.step instanceof PlanStep.Repeat || !directBatch(identity))) {
             flat = null;
+            budget.charge(1);
             frame.step = identity;
             frame.lookup(identity);
             return false;
         }
         if (frame.pending != null) {
             if (frame.keys.hasNext()) {
+                budget.charge(1);
                 K key = frame.keys.next();
                 long times = frame.step instanceof PlanStep.Repeat r ? r.times() : frame.copies;
                 foldRepetitions(frame, key, times, frame.pending.required(key),
@@ -178,6 +180,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
             // additional storage cost. Stop at the next child or opcode.
             if (frame.step instanceof PlanStep.Sequence sequence && frame.child < sequence.children().size() &&
                     frame.source == body(sequence.children().get(frame.child))) {
+                budget.charge(1);
                 frame.use(sequence.children().get(frame.child++), frame.source);
                 if (price) frame.append(frame.pendingRuns);
                 frame.keys = frame.pending.delta().keySet().iterator();
@@ -194,6 +197,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
             }
             if (frame.phase == 0) {
                 if (frame.entries.hasNext()) {
+                    budget.charge(1);
                     var input = frame.entries.next();
                     frame.need.put(input.getKey(), BigInteger.valueOf(input.getValue()));
                     frame.change.put(input.getKey(), BigInteger.valueOf(input.getValue()).negate());
@@ -204,6 +208,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
             }
             if (frame.phase == 1) {
                 if (frame.entries.hasNext()) {
+                    budget.charge(1);
                     var output = frame.entries.next();
                     frame.change.merge(output.getKey(), BigInteger.valueOf(output.getValue()), BigInteger::add);
                     return false;
@@ -216,12 +221,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
                 if (startSpan(frame, child)) return false;
                 // A repeated child of a sequence can be composed directly
                 // with the existing prefix. Keep the unscaled body shareable.
+                budget.charge(1);
                 flat = null;
                 frame.use(child, body(child));
                 descend(frame, frame.source);
                 return false;
             }
         } else if (frame.child == 0) {
+            budget.charge(1);
             frame.child++;
             flat = null;
             descend(frame, ((PlanStep.Repeat) frame.step).body());
@@ -230,6 +237,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
         if (frame.step instanceof PlanStep.Batch batch) {
             if (frame.keys == null) frame.keys = frame.change.keySet().iterator();
             if (frame.keys.hasNext()) {
+                budget.charge(1);
                 K key = frame.keys.next();
                 BigInteger delta = frame.change.get(key);
                 foldRepetitions(frame, key, batch.runs(), frame.need.getOrDefault(key, BigInteger.ZERO),
@@ -331,7 +339,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
         // This can include the same-recipe tail of a wide repeat.
         // Fold both sides of a returned key at its input port.
         int spanCost = direct ? 0 : child instanceof PlanStep.Sequence ? 3 : 1;
-        for (int i = 0; i < spanCost; i++) budget.check();
+        if (spanCost != 0) budget.charge(spanCost);
         frame.spanRuns = direct ? BigInteger.valueOf(batch.runs()) : RepeatedBatch.runs(child, batch);
         if (price) frame.runs = frame.runs.add(frame.spanRuns);
         if (flat != null) {

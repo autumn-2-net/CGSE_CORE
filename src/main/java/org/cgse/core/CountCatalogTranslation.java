@@ -187,7 +187,7 @@ final class CountCatalogTranslation<K> implements AutoCloseable {
             return;
         }
         // A new source contributes a new coefficient, even on a cache hit.
-        budget.check();
+        budget.charge(1);
         if (supplied.contains(material)) return;
         Integer id = donor.ids.get(material);
         if (id == null || donor.terms(id) == null) return;
@@ -210,7 +210,7 @@ final class CountCatalogTranslation<K> implements AutoCloseable {
     }
 
     private void startRow() {
-        budget.check();
+        budget.charge(1);
         row = new ExactLinearProgram.RowBuilder();
         retained = original.entrySet().iterator();
         extra = additions.getOrDefault(key, Map.of()).entrySet().iterator();

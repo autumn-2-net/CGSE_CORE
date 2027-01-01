@@ -54,7 +54,7 @@ final class CountPrimalGraph implements AutoCloseable {
                 bound = row.upper();
                 degree = member = neighbour = 0;
             } else if (entries.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = entries.next();
                 int id = term.getKey();
                 if (term.getValue().signum() == 0) continue;

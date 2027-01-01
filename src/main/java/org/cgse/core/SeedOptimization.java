@@ -132,15 +132,16 @@ final class SeedOptimization<K> implements AutoCloseable {
 
     private boolean advance() {
         if (complete) return true;
-        budget.check();
+        budget.checkpoint();
         switch (stage) {
             case DISCOVER -> {
                 if (!pending.isEmpty()) {
+                    budget.charge(1);
                     K key = pending.removeFirst();
                     if (!discovered.add(key)) return false;
                     boolean physicalSource = false;
                     for (var recipe : compiler.producers(key)) {
-                        budget.check();
+                        budget.charge(1);
                         if (excluded.contains(recipe.id())) continue;
                         physicalSource = true;
                         if (recipes.containsKey(recipe.id())) continue;
@@ -190,8 +191,11 @@ final class SeedOptimization<K> implements AutoCloseable {
                 }
                 if (covered) macros.add(new BackwardCoverability.Action<>(original.steps(), summary));
                 summarizing = null;
-                for (K key : produced) if (!external.contains(key) && !mandatory.containsKey(key))
+                for (K key : produced) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    if (external.contains(key) || mandatory.containsKey(key)) continue;
                     if (!original.status().executable() || stock.getOrDefault(key, 0L) > 0) choices.add(key);
+                }
                 choices.sort(Comparator.comparing(key -> summary.required(key).signum() == 0));
                 Map<K, BigInteger> base = funding.typeTrial();
                 Map<K, BigInteger> loans = new LinkedHashMap<>();
@@ -214,7 +218,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                         memory += trials.retainedBytes();
                         supplied = funding.typeTrial();
                         for (K key : choices) {
-                            budget.check();
+                            budget.charge(1);
                             funding.allow(supplied, key, ExactAmounts.LONG_MAX);
                         }
                         proposing = true;
@@ -256,6 +260,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                         rows.addAll(supportRows);
                         Map<Integer, BigInteger> positive = new LinkedHashMap<>(), negative = new LinkedHashMap<>();
                         for (int i = 0; i < choices.size(); i++) {
+                            budget.charge(1);
                             positive.put(i, BigInteger.ONE);
                             negative.put(i, BigInteger.ONE.negate());
                         }
@@ -302,6 +307,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                     combination = java.util.stream.IntStream.range(0, witness.length).filter(i -> witness[i].signum() > 0).toArray();
                 }
                 selected = new BitSet();
+                budget.charge(combination.length);
                 for (int i : combination) selected.set(i);
                 BitSet cut = support.conflict(selected);
                 if (cut != null) {
@@ -311,6 +317,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                     return false;
                 }
                 supplied = funding.typeTrial();
+                budget.charge(combination.length);
                 for (int i : combination) funding.allow(supplied, choices.get(i), ExactAmounts.LONG_MAX);
                 if (cardinality == 0 || enumerateSupports) advanceCombination();
                 if (funding.pricesLaunch() && funding.needsLoan(supplied, support)) {
@@ -470,6 +477,7 @@ final class SeedOptimization<K> implements AutoCloseable {
             }
             case QUANTITY -> {
                 if (quantityIndex == quantityKeys.size()) return finish("searched");
+                budget.charge(1);
                 K key = quantityKeys.get(quantityIndex);
                 if (low == null) {
                     // Zero is a real alternative for an optional seed. If a
@@ -694,7 +702,7 @@ final class SeedOptimization<K> implements AutoCloseable {
         BitSet occupied = new BitSet();
         int packed = 0, common = -1;
         for (var clause : supportCuts.keySet().stream().sorted(Comparator.comparingInt(BitSet::cardinality)).toList()) {
-            budget.check();
+            budget.charge(1);
             if (packed == 0) common = clause.nextSetBit(0);
             else if (common >= 0 && !clause.get(common)) common = -1;
             if (!clause.isEmpty() && !clause.intersects(occupied)) {
@@ -765,7 +773,7 @@ final class SeedOptimization<K> implements AutoCloseable {
         keys.addAll(seeds.keySet());
         keys.add(original.target());
         for (K key : keys) {
-            budget.check();
+            budget.charge(1);
             BigInteger goal = BigInteger.valueOf(seeds.getOrDefault(key, 0L));
             if (key.equals(original.target())) goal = goal.add(BigInteger.valueOf(original.amount()));
             BigInteger need = value.required(key).max(goal.subtract(value.delta(key)));

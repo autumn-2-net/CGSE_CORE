@@ -121,7 +121,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
         var recipes = new ArrayList<GraphRecipe<K>>(members.length);
         var bindings = new LinkedHashMap<String, GraphRecipe<K>>();
         for (int member : members) {
-            budget.check();
+            budget.charge(1);
             var recipe = model.recipes.get(member);
             recipes.add(recipe);
             bindings.put(recipe.id(), recipe);
@@ -164,7 +164,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
         for (int i = 0; i < 16 && phase != Phase.DONE; i++) {
             // SummaryComputation already charges its frame and port work.
             // A resumed replay performs no new regional transition.
-            if (phase != Phase.REPLAY) budget.check();
+            if (phase != Phase.REPLAY) budget.charge(1);
             advance();
             if (phase == Phase.REPLAY || budget.yieldRequested()) break;
         }
@@ -204,7 +204,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                 if (!recipe.configurationInputs().isEmpty()) { finish("ports"); return; }
                 if (!reserve(128L * (recipe.inputs().size() + (long) recipe.outputs().size()))) { finish("memory"); return; }
                 for (K key : recipe.inputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     consumed.add(key);
                 }
                 // A partial refund is a boundary cost, even if it joins every
@@ -212,7 +212,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                 // returning it are strictly lossy. Keep catalysts and competing
                 // producers in the feedback graph.
                 for (var entry : recipe.outputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (entry.getValue() >= recipe.inputs().getOrDefault(entry.getKey(), 0L))
                         replenished.add(entry.getKey());
                 }
@@ -296,7 +296,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                     int i = cursor++;
                     if (internal == null || internal.get(i) == null) check(output(i));
                     else for (K key : recipes.get(i).outputs().keySet()) {
-                        budget.check();
+                        budget.charge(1);
                         check(key);
                         if (phase == Phase.DONE) return;
                     }
@@ -352,7 +352,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
     private boolean classify(int i) {
         if (consumed == null) { finish("ports"); return false; }
         for (var port : recipes.get(i).outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = port.getKey();
             if (external.contains(key)) { finish("coupled"); return false; }
             if (consumed.contains(key)) {
@@ -395,7 +395,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
         if (!trackWidth(i, remaining[i].bitLength())) return;
         if (!setDeficit(i, deficit[i].subtract(more.multiply(outputSize[i])))) return;
         for (var port : recipes.get(i).inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             Integer j = producer.get(port.getKey());
             if (j == null) continue;
             // For a terminal product a balanced loop can satisfy the order
@@ -451,7 +451,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
         held[i] = held[i].add(outputSize[i].multiply(runs));
         if (!trackWidth(i, held[i].bitLength())) return;
         for (var port : recipes.get(i).inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             Integer j = producer.get(port.getKey());
             if (j == null) continue;
             held[j] = held[j].subtract(runs.multiply(valueOf(port.getValue())));

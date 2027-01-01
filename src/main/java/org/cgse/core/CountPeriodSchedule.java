@@ -59,7 +59,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         }
         long ports = 0;
         for (int i = 0; i < counts.length; i++) if (counts[i].signum() > 0) {
-            budget.check();
+            budget.charge(1);
             var recipe = model.recipes.get(i);
             if (!recipe.configurationInputs().isEmpty()) { complete = true; return; }
             ports += recipe.inputs().size() + (long) recipe.outputs().size();
@@ -79,7 +79,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (complete) return true;
         stepStart = budget.threadTicks();
         try {
-            budget.check();
+            budget.checkpoint();
             return advance();
         } finally { work += charges.add(budget, stepStart); }
     }
@@ -104,7 +104,6 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             int turns = 0;
             while (!window.step()) {
                 if (++turns >= counts.length || budget.yieldRequested() || window.widening()) return false;
-                budget.check();
             }
             candidate = window.result();
             if (candidate != null) {
@@ -166,6 +165,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (phase == 1) {
             if (!admitPorts()) return stop("period_workspace");
             if (cursor < members.length) {
+                budget.charge(1);
                 if (!indexAction(cursor++)) return true;
                 return false;
             }
@@ -177,6 +177,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             // Incremental dependency scores: only consumers of changed ports
             // can become enabled/blocked after a unit firing.
             if (cursor < actions.length) {
+                budget.charge(1);
                 int id = cursor++;
                 var touched = new BitSet(actions.length); touched.set(id);
                 for (int key : actions[id].keys) for (int r : consumers[key]) {
@@ -218,6 +219,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             // Parent links are bounded by width * period length, not by the
             // total order quantity. Reconstruct in charged continuations.
             if (cursor >= 0) {
+                budget.charge(1);
                 body.add(new PlanStep.Batch(model.recipes.get(members[traceActions[cursor]]).id(), 1));
                 cursor = traceParents[cursor]; return false;
             }
@@ -231,6 +233,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             if (requirements.hasNext()) return false;
         }
         if (requirements.hasNext()) {
+            budget.charge(1);
             var need = requirements.next();
             if (!model.external.contains(need.getKey()) &&
                     need.getValue().compareTo(PlanningInventory.exactAmount(model.stock, need.getKey())) > 0)
@@ -255,7 +258,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         var program = new ArrayList<PlanStep>();
         if (prefix != null) program.add(prefix);
         program.add(PlanStep.repeat(period, repetitions));
-        for (int id : tail) { budget.check(); program.add(PlanStep.batch(model.recipes.get(id).id(), counts[id])); }
+        for (int id : tail) { budget.charge(1); program.add(PlanStep.batch(model.recipes.get(id).id(), counts[id])); }
         candidate = new PlanStep.Sequence(program);
         if (prefixSummary == null) summary = SummaryComputation.borrowed(candidate, bindings(), budget);
         else {
@@ -274,7 +277,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (bindings != null) return bindings;
         var recipes = new LinkedHashMap<String, GraphRecipe<K>>();
         for (int i = 0; i < counts.length; i++) if (counts[i].signum() > 0) {
-            budget.check(); recipes.put(model.recipes.get(i).id(), model.recipes.get(i));
+            budget.charge(1); recipes.put(model.recipes.get(i).id(), model.recipes.get(i));
         }
         return bindings = Collections.unmodifiableMap(recipes);
     }
@@ -346,7 +349,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         int cyclic = -1;
         for (int i = 0; i < counts.length; i++) if (counts[i].signum() > 0) {
             for (K input : model.recipes.get(i).inputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!model.external.contains(input) && topology.component(input) == components[i]) {
                     if (cyclic != -1 && cyclic != components[i]) { return orderingOnly("multiple_cycles"); }
                     cyclic = components[i];
@@ -358,7 +361,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         var cycle = new ArrayList<Integer>(); var after = new ArrayList<Integer>();
         repetitions = BigInteger.ZERO;
         for (int i = 0; i < counts.length; i++) if (counts[i].signum() > 0) {
-            budget.check();
+            budget.charge(1);
             if (components[i] < cyclic) {
                 before.add(i);
             } else if (components[i] == cyclic) { cycle.add(i); repetitions = repetitions.gcd(counts[i]); }
@@ -371,7 +374,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             before.sort((a, b) -> { scan(1); return Integer.compare(components[a], components[b]); });
             var steps = new ArrayList<PlanStep>(before.size());
             for (int id : before) {
-                budget.check();
+                budget.charge(1);
                 steps.add(PlanStep.batch(model.recipes.get(id).id(), counts[id]));
             }
             prefix = new PlanStep.Sequence(steps);
@@ -388,14 +391,14 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         var inputs = new ArrayList<Integer>(); var need = new ArrayList<Long>();
         var delta = new LinkedHashMap<Integer, Long>();
         for (var port : recipe.inputs().entrySet()) if (!model.external.contains(port.getKey())) {
-            budget.check();
+            budget.charge(1);
             if (port.getValue() > COMPACT_MAX) { stop("wide_quantity"); return false; }
             int id = keyIds.computeIfAbsent(port.getKey(), key -> keyIds.size());
             inputs.add(id); need.add(port.getValue()); delta.put(id, -port.getValue());
             minima.merge(port.getKey(), port.getValue(), Math::min);
         }
         for (var port : recipe.outputs().entrySet()) if (!model.external.contains(port.getKey())) {
-            budget.check();
+            budget.charge(1);
             if (port.getValue() > COMPACT_MAX) { stop("wide_quantity"); return false; }
             int id = keyIds.computeIfAbsent(port.getKey(), key -> keyIds.size());
             delta.merge(id, port.getValue(), Long::sum);
@@ -414,7 +417,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (n > (1 << 29) / WIDTH) { stop("beam_index_range"); return false; }
         primitive = new int[n];
         for (int i = 0; i < n; i++) {
-            budget.check();
+            budget.charge(1);
             var runs = counts[members[i]].divide(repetitions);
             if (runs.compareTo(BigInteger.valueOf((Integer.MAX_VALUE - 8) / WIDTH - length)) > 0) {
                 stop("trace_index_range"); return false;
@@ -431,14 +434,14 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (!reserve(bytes)) { stop("workspace"); return false; }
         keys = List.copyOf(keyIds.keySet()); initial = new long[m]; minimum = new long[m]; changes = new long[m];
         for (int i = 0; i < m; i++) {
-            budget.check(); BigInteger held = PlanningInventory.exactAmount(model.stock, keys.get(i));
+            budget.charge(1); BigInteger held = PlanningInventory.exactAmount(model.stock, keys.get(i));
             if (prefixSummary != null) held = held.add(prefixSummary.delta(keys.get(i)));
             if (held.signum() < 0 || held.compareTo(BigInteger.valueOf(COMPACT_MAX)) > 0) { stop("wide_stock"); return false; }
             initial[i] = held.longValueExact(); minimum[i] = minima.getOrDefault(keys.get(i), 0L);
         }
         long[] upper = initial.clone();
         for (int r = 0; r < n; r++) for (int p = 0; p < actions[r].keys.length; p++) {
-            budget.check(); long gain = Math.max(0, actions[r].delta[p]); int key = actions[r].keys[p];
+            budget.charge(1); long gain = Math.max(0, actions[r].delta[p]); int key = actions[r].keys[p];
             if (gain > (COMPACT_MAX - upper[key]) / primitive[r]) { stop("wide_period_stock"); return false; }
             upper[key] += gain * primitive[r];
         }

@@ -107,8 +107,8 @@ public final class ContinuationAdmissionTest {
         stop.set(false);
         if (b.searchWork() != 1) throw new AssertionError("Empty admission billed");
         // Explicit attempted checkpoints keep their established diagnostic cost.
-        refused(b::check);
-        refused(b::check);
+        refused(() -> b.charge(1));
+        refused(() -> b.charge(1));
         if (b.searchWork() != 3) throw new AssertionError("Attempt costs changed");
     }
 }

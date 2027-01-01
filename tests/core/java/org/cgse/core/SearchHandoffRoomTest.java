@@ -31,7 +31,7 @@ public final class SearchHandoffRoomTest {
                 if (wave != null) return true;
                 Supplier<Boolean> task = () -> {
                     long before = budget.serviceTicks();
-                    if (grant != 0) budget.check();
+                    if (grant != 0) budget.charge(1);
                     boolean accepted = slice.tryDispatchWorker();
                     long expected = (grant == 0 ? 0 : 1) + (accepted ? 1 : 0);
                     if (budget.serviceSince(before) != expected)

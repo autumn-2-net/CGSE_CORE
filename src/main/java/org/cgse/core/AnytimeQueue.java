@@ -510,7 +510,12 @@ final class AnytimeQueue {
             if (used < 0) used = Long.MAX_VALUE;
             if (!relay) {
                 lanes = 1;
-                if (used == 0 && separate == 0) transitions = 1;
+                var meter = budget.measuredWorker().management;
+                meter.leaves++;
+                if (used == 0 && separate == 0) {
+                    meter.empty++;
+                    transitions = 1;
+                }
             }
             long paid = used + Math.min(Long.MAX_VALUE - used, transitions);
             if (remote != null) {

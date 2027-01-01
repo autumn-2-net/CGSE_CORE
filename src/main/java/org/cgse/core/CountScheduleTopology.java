@@ -67,7 +67,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
             for (int i = 0; i < counts.length; i++) {
                 if (counts[i].signum() == 0 || !model.recipes.get(i).batchSensitiveInputs()) continue;
                 for (var slot : model.recipes.get(i).slots()) {
-                    budget.check();
+                    budget.charge(1);
                     if (slot.configuration() && !slot.reusable() && !model.external.contains(slot.key())) {
                         done = true; return;
                     }
@@ -77,7 +77,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
         // Include coproduct keys outside the backward constrained closure.
         long ports = 0;
         for (int i = 0; i < counts.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (counts[i].signum() > 0) ports += model.recipes.get(i).inputs().size() + (long) model.recipes.get(i).outputs().size();
         }
         if (ports >= Integer.MAX_VALUE - counts.length) { done = true; return; }
@@ -101,13 +101,13 @@ final class CountScheduleTopology<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         for (int operation = 0; operation < 64; operation++) {
-            budget.check();
+            budget.charge(1);
             if (recipe < counts.length) {
                 int id = recipe++;
                 if (counts[id].signum() == 0) continue;
                 var rule = model.recipes.get(id);
                 for (var input : rule.inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = input.getKey();
                     if (model.external.contains(key)) continue;
                     int resource = node(key);
@@ -116,7 +116,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
                             input.getValue(), rule.outputs().getOrDefault(key, 0L));
                 }
                 for (K key : rule.outputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (netSupply && rule.outputs().get(key) <= rule.inputs().getOrDefault(key, 0L)) continue;
                     if (!model.external.contains(key)) link(id, node(key));
                 }
@@ -267,7 +267,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
     // Every recipe in a nontrivial SCC has at least one input in it.
     K resource(int recipe) {
         for (var key : model.recipes.get(recipe).inputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             var node = keys.get(key);
             if (node != null && component[recipe] == component[node]) return key;
         }
@@ -282,7 +282,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
         if (!available()) return null;
         int[] result = new int[counts.length];
         for (int i = 0; i < result.length; i++) {
-            budget.check();
+            budget.charge(1);
             result[i] = groups + 1 - component[i];
         }
         return result;

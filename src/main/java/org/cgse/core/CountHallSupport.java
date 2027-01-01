@@ -27,7 +27,7 @@ final class CountHallSupport {
     boolean step() {
         if (index < source.size()) {
             var row = source.get(index++);
-            budget.check();
+            budget.charge(1);
             if (row.terms().size() < 2 || !row.upper().abs().equals(BigInteger.ONE)) return false;
             if (row.upper().signum() > 0) capacities.add(row);
             else if (eligible(row)) {
@@ -41,7 +41,7 @@ final class CountHallSupport {
         }
         if (demands.isEmpty() || capacity == capacities.size()) return true;
         var row = capacities.get(capacity++);
-        budget.check();
+        budget.charge(1);
         if (eligible(row)) {
             rows.add(row);
             row.terms().keySet().forEach(variables::set);
@@ -52,7 +52,7 @@ final class CountHallSupport {
     private boolean eligible(ExactLinearProgram.Constraint row) {
         boolean relevant = row.upper().signum() < 0;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             if (!term.getValue().equals(row.upper()) || lower[id].signum() < 0 ||
                     upper[id] == null || upper[id].compareTo(BigInteger.ONE) > 0 ||

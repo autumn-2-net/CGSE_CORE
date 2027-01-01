@@ -167,7 +167,11 @@ final class CountTerminalBalance<K> implements AutoCloseable {
         if (choice == null) return true;
         try (var turn = choice.begin()) {
             if (choice.key() == lots) {
-                if (!lots.step()) return false;
+                // A lot decision advances a single coordinate. Reuse the current
+                // grant until a peer or the worker needs the cursor back.
+                while (!lots.step()) {
+                    if (!budget.continueTurn()) return false;
+                }
                 if (!lots.skipped() && lots.counts() != null && (preview || lots.cost().signum() == 0)) {
                     result = lots.counts();
                     bill = lots.cost();
@@ -280,7 +284,7 @@ final class CountTerminalBalance<K> implements AutoCloseable {
             score[i] = (use - held) / (1 + held);
             int j = i;
             while (j > 0 && score[i] > score[rank[j - 1]]) {
-                budget.check();
+                budget.charge(1);
                 rank[j] = rank[j - 1];
                 j--;
             }

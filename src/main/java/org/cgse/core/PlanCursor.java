@@ -184,7 +184,7 @@ public final class PlanCursor {
      * Peeking only descends sequences/empty suffixes; it accepts no operation. */
     LoopBoundary loopBoundary(PlanningBudget budget) {
         while (!stack.isEmpty()) {
-            budget.check();
+            budget.charge(1);
             Frame frame = stack.get(stack.size() - 1);
             if (frame.remaining == 0) stack.remove(stack.size() - 1);
             else if (frame.step instanceof PlanStep.Repeat repeat) {

@@ -67,7 +67,7 @@ final class ResourceRows<K> {
                 ports = recipe.outputs().entrySet().iterator();
             }
         }
-        budget.check();
+        budget.charge(1);
         if (prices != null) {
             if (prices.hasNext()) {
                 var term = prices.next();

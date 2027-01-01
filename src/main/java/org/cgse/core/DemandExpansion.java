@@ -55,7 +55,7 @@ final class DemandExpansion<K> implements AutoCloseable {
     DemandExpansion<K> protectFinalGoals() { protectFinalGoals = true; return this; }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         unrolling = false;
         if (failed || result != null) return true;
         if (!indexed) {
@@ -63,7 +63,7 @@ final class DemandExpansion<K> implements AutoCloseable {
                 GraphRecipe<K> recipe = indexing.next();
                 for (K key : recipe.inputs().keySet()) observe(key);
                 for (K key : recipe.executionOutputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     producers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(recipe);
                     reserve(96);
                 }
@@ -80,14 +80,14 @@ final class DemandExpansion<K> implements AutoCloseable {
             // now-unnecessary intermediate request, not its produced material.
             if (active.get(satisfied.key) == satisfied && amount(satisfied.key).compareTo(satisfied.wanted) >= 0) {
                 while (frames.peek() != satisfied) {
-                    budget.check();
+                    budget.charge(1);
                     pop(true);
                 }
             }
         }
         if (frames.isEmpty()) {
             for (var goal : goals.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!external.contains(goal.getKey()) && amount(goal.getKey()).compareTo(goal.getValue()) < 0) {
                     if (roots.stalled(goal.getKey())) return failed = true;
                     push(goal.getKey(), goal.getValue());
@@ -116,7 +116,7 @@ final class DemandExpansion<K> implements AutoCloseable {
             BigInteger gap = frame.wanted.subtract(amount(frame.key));
             BigInteger repeats = gap.signum() <= 0 ? BigInteger.ZERO : CheckedAmounts.ceilDiv(gap, gain);
             for (K key : summary.delta().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (external.contains(key)) continue;
                 BigInteger current = amount(key), need = summary.required(key), change = summary.delta(key);
                 if (current.compareTo(need) < 0) {
@@ -153,7 +153,7 @@ final class DemandExpansion<K> implements AutoCloseable {
                     }
                 }
                 for (var change : summary.delta().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (external.contains(change.getKey())) continue;
                     set(change.getKey(), amount(change.getKey()).add(change.getValue().multiply(extra)));
                 }
@@ -244,7 +244,7 @@ final class DemandExpansion<K> implements AutoCloseable {
         // Recheck all inputs after a child completes: producing a later input
         // may temporarily consume and return an earlier catalyst.
         for (var input : frame.recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (external.contains(input.getKey())) continue;
             BigInteger wanted = BigInteger.valueOf(input.getValue());
             if (protectFinalGoals && frames.size() == 1 && !input.getKey().equals(frame.key))
@@ -256,12 +256,12 @@ final class DemandExpansion<K> implements AutoCloseable {
             return false;
         }
         for (var input : frame.recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (external.contains(input.getKey())) continue;
             set(input.getKey(), amount(input.getKey()).subtract(BigInteger.valueOf(input.getValue())));
         }
         for (var output : frame.recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (external.contains(output.getKey())) continue;
             set(output.getKey(), amount(output.getKey()).add(BigInteger.valueOf(output.getValue())));
         }
@@ -288,7 +288,7 @@ final class DemandExpansion<K> implements AutoCloseable {
     private boolean unchanged(int mark) {
         Object visit = new Object();
         for (int i = mark; i < undo.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var change = undo.get(i);
             Object tag = observed.replace(change.key(), visit);
             if (tag != null && tag != visit && !amount(change.key()).equals(change.previous())) return false;
@@ -330,7 +330,7 @@ final class DemandExpansion<K> implements AutoCloseable {
     private boolean reopens(PlanStep.Batch loan, SequenceSummary<K> summary) {
         GraphRecipe<K> recipe = recipes.get(loan.recipe());
         for (var input : summary.required().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = input.getKey();
             if (!external.contains(key) && amount(key).compareTo(input.getValue()) < 0 &&
                     recipe.outputs().getOrDefault(key, 0L) > recipe.inputs().getOrDefault(key, 0L))
@@ -357,17 +357,17 @@ final class DemandExpansion<K> implements AutoCloseable {
         try {
             Map<K, BigInteger> deficits = new HashMap<>();
             for (var entry : summary.required().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = entry.getKey();
                 if (!external.contains(key) && amount(key).compareTo(entry.getValue()) < 0)
                     deficits.put(key, entry.getValue().subtract(amount(key)));
             }
             int offset = 0;
             while (offset + 1 < steps.size() && steps.get(offset) instanceof PlanStep.Batch next && !touches(next, target)) {
-                budget.check();
+                budget.charge(1);
                 if (offset > 0 && deficits.isEmpty() && enabled(next)) break;
                 for (var input : recipes.get(next.recipe()).inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     BigInteger deficit = deficits.get(input.getKey());
                     if (deficit == null) continue;
                     BigInteger spent = BigInteger.valueOf(input.getValue()).multiply(BigInteger.valueOf(next.runs()));
@@ -384,7 +384,7 @@ final class DemandExpansion<K> implements AutoCloseable {
 
     private boolean enabled(PlanStep.Batch batch) {
         for (var input : recipes.get(batch.recipe()).inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!external.contains(input.getKey()) && amount(input.getKey()).compareTo(BigInteger.valueOf(input.getValue())) < 0) return false;
         }
         return true;
@@ -436,7 +436,7 @@ final class DemandExpansion<K> implements AutoCloseable {
 
     private void rollback(int mark) {
         while (undo.size() > mark) {
-            budget.check();
+            budget.charge(1);
             Change<K> change = undo.remove(undo.size() - 1);
             if (change.previous().signum() == 0) held.remove(change.key());
             else held.put(change.key(), change.previous());
@@ -453,7 +453,7 @@ final class DemandExpansion<K> implements AutoCloseable {
         // Removed nodes may still be referenced by a Repeat body. Keep their
         // conservative reservation until this whole speculative pass is closed.
         while (path.size() > mark) {
-            budget.check();
+            budget.charge(1);
             path.remove(path.size() - 1);
         }
     }
@@ -534,7 +534,7 @@ final class DemandExpansion<K> implements AutoCloseable {
                 for (GraphRecipe<K> recipe : candidates) {
                     int blocked = 0, missing = 0;
                     for (var input : recipe.inputs().entrySet()) {
-                        budget.check();
+                        budget.charge(1);
                         if (external.contains(input.getKey())) continue;
                         if (amount(input.getKey()).compareTo(BigInteger.valueOf(input.getValue())) >= 0) continue;
                         missing++;

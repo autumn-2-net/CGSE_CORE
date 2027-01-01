@@ -46,7 +46,7 @@ public final class PortfolioOracle {
                     throw new AssertionError(stop);
                 }
             }
-            while (slice.next()) {
+            while (slice.nextUncharged()) {
                 if (search.step(slice)) return true;
                 if (search.waitingFor() != null) return false;
             }

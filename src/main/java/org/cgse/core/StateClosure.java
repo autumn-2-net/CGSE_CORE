@@ -59,7 +59,7 @@ public final class StateClosure<K> implements AutoCloseable {
     public boolean offer(K key) {
         open();
         Objects.requireNonNull(key);
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (discovered.contains(key)) return true;
         if (discovered.size() == maximumStates) {
             stateLimit = true;
@@ -84,9 +84,10 @@ public final class StateClosure<K> implements AutoCloseable {
      */
     public boolean step() {
         open();
-        budget.compilationCheck();
+        budget.checkpoint();
         if (active == null) {
             if (pending.isEmpty()) return true;
+            budget.compilationCharge(1);
             K next = pending.peekFirst();
             StateReturn<K> capturedReturn = resolver.capture(next);
             if (capturedReturn == null) {
@@ -114,6 +115,7 @@ public final class StateClosure<K> implements AutoCloseable {
             return false;
         }
         if (outcomes.hasNext()) {
+            budget.compilationCharge(1);
             successors = outcomes.next().keySet().iterator();
             return false;
         }

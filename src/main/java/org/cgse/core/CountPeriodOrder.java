@@ -130,7 +130,7 @@ final class CountPeriodOrder<K> implements AutoCloseable {
 
     boolean step() {
         while (gaps.hasNext()) {
-            budget.check();
+            budget.charge(1);
             var node = order.get(gaps.next());
             if (node != null && node.cycle && !blocks.containsKey(node.componentId)) {
                 if (!reserve(bytes + BLOCK_BYTES)) return true;
@@ -157,7 +157,7 @@ final class CountPeriodOrder<K> implements AutoCloseable {
             if (budget.yieldRequested()) return false;
         }
         do {
-            budget.check();
+            budget.charge(1);
             if (packing != null) {
                 if (member != null) {
                     if (!member.emit()) return true;

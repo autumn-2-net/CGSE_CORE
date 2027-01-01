@@ -92,7 +92,7 @@ public final class SchedulerDispatchRoomTest {
     private static int useRemainder(PlanningBudget budget) {
         int steps = 0;
         do {
-            budget.check();
+            budget.charge(1);
             steps++;
         } while (budget.continueTurn());
         return steps;
@@ -134,7 +134,7 @@ public final class SchedulerDispatchRoomTest {
                 if (batch == 0) {
                     budget.charge(2);
                     wave = slice.fork(PlanningBudget.Phase.SOLVE, List.of(
-                            () -> { budget.check(); return 1; },
+                            () -> { budget.charge(1); return 1; },
                             () -> { budget.charge(3); return 3; }));
                 } else if (batch == 1) {
                     // Overlapping work consumes max(1, 3) of the six service
@@ -198,7 +198,7 @@ public final class SchedulerDispatchRoomTest {
             public boolean advance(PlanningScheduler.Slice slice) {
                 if (wave != null) return true;
                 wave = slice.fork(PlanningBudget.Phase.SOLVE, List.of(() -> {
-                    budget.check();
+                    budget.charge(1);
                     return slice.tryDispatchWorker();
                 }));
                 return false;

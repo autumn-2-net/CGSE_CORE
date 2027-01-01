@@ -148,7 +148,15 @@ public final class PlanVerification<K> implements AutoCloseable {
         if (check == Check.DONE) return true;
         if (check == Check.RETIRED) throw new IllegalStateException("Verification retired");
         try (var costs = budget.trace(PlanningCostTrace.Stage.VERIFY)) {
-            return stepMeasured();
+            // A cached fold or exhausted iterator can change phase without
+            // any billable work. Carry that transition to the next verifier
+            // while this turn owns service. Never spin on an unchanged phase.
+            Check before;
+            do {
+                before = check;
+                if (stepMeasured()) return true;
+            } while (before != check && budget.continueTurn());
+            return false;
         } catch (RuntimeException | Error failure) {
             // Iterators can already have advanced past the failing key.
             // Only a normal yield permits resuming this verification.
@@ -180,11 +188,11 @@ public final class PlanVerification<K> implements AutoCloseable {
             }
             case PRODUCTION -> {
                 if (outputs != null && outputs.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var output = outputs.next();
                     totals.merge(output.getKey(), runs.multiply(BigInteger.valueOf(output.getValue())), BigInteger::add);
                 } else if (patterns.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var pattern = patterns.next();
                     runs = pattern.getValue();
                     outputs = plan.recipes().get(pattern.getKey()).executionOutputs().entrySet().iterator();
@@ -210,12 +218,13 @@ public final class PlanVerification<K> implements AutoCloseable {
         // keys have zero need/change/goal and are already nonnegative in GraphPlan,
         // so checking unused inventory again cannot reject another plan.
         do {
-            budget.check();
             K key;
             if (keys.hasNext()) {
+                budget.charge(1);
                 key = keys.next();
                 if (checkingSeeds && (summary.delta().containsKey(key) || key.equals(plan.target()))) continue;
             } else if (!checkingSeeds) {
+                budget.charge(1);
                 checkingSeeds = true; keys = plan.seeds().keySet().iterator(); key = plan.target();
                 if (summary.delta().containsKey(key)) continue;
             } else {

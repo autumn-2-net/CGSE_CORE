@@ -183,8 +183,8 @@ public final class ConservationKernelTest {
         ConservationCacheChecks.read(compiler, "K0");
         for (boolean abort : List.of(true, false)) {
             var b = new PlanningBudget(0, 1, 1, 8192, 1, () -> false, System::nanoTime);
-            b.check();
-            b.compilationCheck();
+            b.charge(1);
+            b.compilationCharge(1);
             try (var copy = ConservationCacheChecks.copy(compiler, "K0", keys, rows, b)) {
                 check(copy != null, "Leaked an interrupted lease");
                 while (true) {

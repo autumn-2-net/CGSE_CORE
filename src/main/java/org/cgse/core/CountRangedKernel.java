@@ -42,7 +42,7 @@ final class CountRangedKernel implements AutoCloseable {
     /** Each completed row/activity is a checkpoint owned and metered by the parent. */
     boolean step() {
         if (complete) return true;
-        budget.check();
+        budget.charge(1);
         if (!prepared) {
             if (cursor < rows.size()) {
                 var row = rows.get(cursor++);
@@ -64,7 +64,7 @@ final class CountRangedKernel implements AutoCloseable {
             }
             BigInteger width = null;
             for (var entry : ranges.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var range = entry.getValue();
                 BigInteger span = range.high.subtract(range.low);
                 if (span.signum() < 0) return complete = true;
@@ -92,7 +92,7 @@ final class CountRangedKernel implements AutoCloseable {
                 bound(interval, dy.negate(), y.subtract(low[1]));
         for (var row : rows) {
             if (!feasible) break;
-            budget.check();
+            budget.charge(1);
             BigInteger a = row.terms().getOrDefault(0, BigInteger.ZERO);
             BigInteger b = row.terms().getOrDefault(1, BigInteger.ZERO);
             feasible = bound(interval, multiply(a, dx).add(multiply(b, dy)),
@@ -120,7 +120,7 @@ final class CountRangedKernel implements AutoCloseable {
     }
 
     private boolean bound(Range range, BigInteger slope, BigInteger rhs) {
-        budget.check();
+        budget.charge(1);
         if (slope.signum() == 0) return rhs.signum() >= 0;
         if (slope.signum() > 0) {
             BigInteger value = floor(rhs, slope);
@@ -137,7 +137,6 @@ final class CountRangedKernel implements AutoCloseable {
         BigInteger r = a.abs(), next = b.abs(), x = BigInteger.ONE, nx = BigInteger.ZERO,
                 y = BigInteger.ZERO, ny = BigInteger.ONE;
         while (next.signum() != 0) {
-            budget.check();
             integerCost(r, next);
             var qr = r.divideAndRemainder(next);
             r = next;

@@ -231,15 +231,15 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     /** Capture one physical contract at a time before building the auxiliary view. */
     private void capture() {
         if (captureStock.hasNext()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var value = captureStock.next();
             if (rememberKey(value.getKey())) free.put(value.getKey(), PlanningInventory.exactAmount(stock, value.getKey()));
         } else if (captureExternal.hasNext()) {
-            budget.compilationCheck(); rememberKey(captureExternal.next());
+            budget.compilationCharge(1); rememberKey(captureExternal.next());
         } else if (captureSource < entries.size()) {
             var recipe = entries.get(captureSource).recipe();
             if (!captureStarted) {
-                budget.compilationCheck(); captureStarted = true;
+                budget.compilationCharge(1); captureStarted = true;
             } else if (captureOutput < recipe.outputs().size()) {
                 budget.compilationScan();
                 K key = recipe.outputs().get(captureOutput++).what();
@@ -247,7 +247,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             } else if (captureInput < recipe.inputs().size()) {
                 var choices = recipe.inputs().get(captureInput).candidates();
                 if (captureCandidate < choices.size()) {
-                    budget.compilationCheck(); var choice = choices.get(captureCandidate++);
+                    budget.compilationCharge(1); var choice = choices.get(captureCandidate++);
                     if (!rememberKey(choice.stack().what()) || choice.remaining() != null && !rememberKey(choice.remaining())) return;
                     var family = choice.family();
                     if (inspectWear) {
@@ -275,7 +275,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             if (wear == null) wear = new CapturedStateReturnClosure<>(wearRules, budget);
             if (wear.inspectContracts() && wear.inspectIsolation(ordinaryProducts)) inspectWear = false;
         } else {
-            budget.compilationCheck(); captured = true; captureStock = null; captureExternal = null;
+            budget.compilationCharge(1); captured = true; captureStock = null; captureExternal = null;
             budget.exportProof(sink -> sink.markIncomplete());
             budget.note("candidate_state", "start; families=" + families.size() + "; known=" + known.size() +
                     "; negative_proofs=false");
@@ -289,7 +289,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     }
 
     private void prepare() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (entry < entries.size()) {
             var source = entries.get(entry++);
             var inputs = new ArrayList<CapturedRecipe.Input<Key<K>>>();
@@ -298,7 +298,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                 var candidates = new ArrayList<CapturedRecipe.Candidate<Key<K>>>();
                 var seen = new LinkedHashSet<String>();
                 for (var candidate : input.candidates()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (candidate.family() == null) {
                         if (!reserve(128)) return;
                         candidates.add(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(Key.physical(candidate.stack().what()), candidate.stack().amount()),
@@ -328,7 +328,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                 // Positive capacity already requires at least one activation.
                 // Do not enlarge ordinary one-tool graphs with a redundant arc.
                 if (need.getValue() <= 1) continue;
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (!reserve(256)) return;
                 entityFamilies.add(need.getKey());
                 inputs.add(new CapturedRecipe.Input<>(1, List.of(new CapturedRecipe.Candidate<>(
@@ -360,7 +360,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var offered = new ArrayList<String>();
             var outputs = new ArrayList<CapturedRecipe.Amount<Key<K>>>();
             for (var family : families.values()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (!family.accepts(state)) continue;
                 long capacity = family.capacity(state);
                 if (capacity <= 0) continue;
@@ -404,7 +404,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             // seed requirement remains mandatory in assembly and verification.
             boolean state = false;
             for (var family : families.values()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (family.accepts(seed.getKey())) { state = true; break; }
             }
             if (!state) required.put(Key.physical(seed.getKey()), seed.getValue());
@@ -435,18 +435,18 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         long needed = 0;
         var token = Key.<K>entities(entityFamilies.iterator().next());
         for (var item : auxiliary) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             for (var input : item.recipe().inputs()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (input.candidates().size() != 1) return null;
             }
             for (var output : item.recipe().outputs()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (output.amount() <= 0 || !target.equals(output.what().physical())) continue;
                 if (producer != null) return null;
                 producer = item.id();
                 for (var input : item.recipe().inputs()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var candidate = input.candidates().get(0);
                     if (candidate.reusable() && token.equals(candidate.stack().what())) needed = candidate.stack().amount();
                 }
@@ -459,7 +459,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
 
     private void restore() {
         long before = budget.threadTicks();
-        budget.check();
+        budget.charge(1);
         if (cursor.hasMixedLoops()) observeLoop();
         var batch = cursor.current();
         if (batch == null) {
@@ -520,7 +520,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         }
         for (int ordinal : layout.physicalSlots()) {
             var slot = recipe.slots().get(ordinal);
-            budget.check();
+            budget.charge(1);
             if (slot.key().family() == null) {
                 slots.add(new GraphRecipe.Slot<>(slot.key().physical(), slot.amount(), slot.inputSlot(), slot.configuration(), slot.reusable()));
             } else {
@@ -558,7 +558,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             ordinaryProduced.merge(output.getKey().physical(), BigInteger.valueOf(output.getValue()), BigInteger::add);
         }
         for (var needed : ordinaryNeeded.entrySet()) {
-            if (repeating) budget.check();
+            if (repeating) budget.charge(1);
             if (external.contains(needed.getKey())) continue;
             BigInteger available = free.getOrDefault(needed.getKey(), BigInteger.ZERO);
             if (available.compareTo(needed.getValue()) < 0) {
@@ -577,7 +577,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var ordinaryKeys = new LinkedHashSet<>(ordinarySpent.keySet());
             ordinaryKeys.addAll(ordinaryProduced.keySet());
             for (K key : ordinaryKeys) {
-                budget.check();
+                budget.charge(1);
                 BigInteger delta = ordinaryProduced.getOrDefault(key, BigInteger.ZERO).subtract(ordinarySpent.getOrDefault(key, BigInteger.ZERO));
                 free.put(key, free.getOrDefault(key, BigInteger.ZERO).add(delta.multiply(repeat)).max(BigInteger.ZERO));
             }
@@ -658,7 +658,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                              Map<K, BigInteger> needed, Map<K, BigInteger> spent) {
         var produced = new LinkedHashMap<K, BigInteger>();
         for (var output : recipe.executionOutputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!output.getKey().entity()) produced.merge(output.getKey().physical(), BigInteger.valueOf(output.getValue()), BigInteger::add);
         }
         if (!cycle.record(transition, needed, spent, produced)) {
@@ -735,7 +735,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         try {
             var produced = new LinkedHashMap<K, BigInteger>();
             for (var output : recipe.executionOutputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!output.getKey().entity()) produced.merge(output.getKey().physical(),
                         BigInteger.valueOf(output.getValue()).multiply(BigInteger.valueOf(runs)), BigInteger::add);
             }
@@ -763,7 +763,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             boolean stateful = false;
             var grouped = new LinkedHashMap<String, List<StateEntityAllocation.Demand>>();
             for (int i = 0; i < recipe.slots().size(); i++) {
-                budget.check();
+                budget.charge(1);
                 var slot = recipe.slots().get(i);
                 stateful |= slot.key().family() != null;
                 if (!slot.key().entity()) physicalSlots[physicalCount++] = i;
@@ -818,7 +818,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             try {
                 var supplies = new ArrayList<StateEntityAllocation.Supply<K>>();
                 for (var value : pool(family).entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     long capacity = family.accepts(value.getKey()) ? family.capacity(value.getKey()) : 0;
                     if (capacity <= 0) {
                         if (shared()) continue;
@@ -842,7 +842,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!reserve(bytes)) return false;
         choiceMemory += bytes;
         for (var pick : allocation.result()) {
-            budget.check();
+            budget.charge(1);
             toolChoices.computeIfAbsent(pick.slot(), ignored -> new ArrayList<>()).add(pick);
         }
         allocation.close(); allocation = null; selectingGroup++;
@@ -859,7 +859,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                 for (var value : owned.entrySet()) {
                     long capacity = 0;
                     for (var demand : group.demands()) {
-                        budget.check();
+                        budget.charge(1);
                         var family = families.get(recipe.slots().get(demand.slot()).key().family());
                         if (family.accepts(value.getKey())) capacity = Math.max(capacity, family.capacity(value.getKey()));
                     }
@@ -891,7 +891,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!reserve(bytes)) return false;
         choiceMemory += bytes;
         for (var pick : matching.result()) {
-            budget.check(); toolChoices.computeIfAbsent(pick.slot(), ignored -> new ArrayList<>()).add(pick);
+            budget.charge(1); toolChoices.computeIfAbsent(pick.slot(), ignored -> new ArrayList<>()).add(pick);
         }
         matching.close(); matching = null; selectingGroup++;
         return false;
@@ -903,7 +903,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         var pool = pool(family);
         long left = slot.amount();
         for (var pick : selected) {
-            budget.check();
+            budget.charge(1);
             K state = pick.state();
             BigInteger use = BigInteger.valueOf(pick.amount());
             BigInteger count = pool.getOrDefault(state, BigInteger.ZERO);
@@ -977,7 +977,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var spare = new LinkedHashMap<K, BigInteger>();
             var used = new LinkedHashSet<String>();
             for (var activating : activations.values()) {
-                budget.check(); long count = stock.getOrDefault(activating.state(), 0L);
+                budget.charge(1); long count = stock.getOrDefault(activating.state(), 0L);
                 if (count > 0 && !external.contains(activating.state())) spare.put(activating.state(), BigInteger.valueOf(count));
             }
             long ports = 0;
@@ -985,7 +985,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                 if (count.getValue().signum() <= 0) continue;
                 var recipe = proposed.recipes().get(count.getKey());
                 for (var slot : recipe.slots()) {
-                    budget.check(); ports++;
+                    budget.charge(1); ports++;
                     if (slot.key().family() != null) { if (!slot.key().entity()) used.add(slot.key().family()); }
                     else if (spare.containsKey(slot.key().physical())) spare.compute(slot.key().physical(), (key, value) ->
                             value.subtract(count.getValue().multiply(BigInteger.valueOf(slot.amount()))));
@@ -993,11 +993,11 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             }
             var additional = new LinkedHashMap<String, BigInteger>();
             for (var activating : activations.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var count = spare.getOrDefault(activating.getValue().state(), BigInteger.ZERO);
                 if (count.signum() <= 0) continue;
                 for (String rule : activating.getValue().families()) {
-                    budget.check();
+                    budget.charge(1);
                     if (used.contains(rule)) { additional.put(activating.getKey(), count); break; }
                 }
             }
@@ -1050,7 +1050,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var selectedSources = new LinkedHashSet<String>();
             var lower = new LinkedHashMap<String, BigInteger>();
             for (var count : proposed.patternTimesExact().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (count.getValue().signum() <= 0) continue;
                 var recipe = proposed.recipes().get(count.getKey());
                 lower.put(count.getKey(), count.getValue());
@@ -1058,11 +1058,11 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                 selectedSources.add(recipe.binding());
                 var firing = new LinkedHashMap<String, Long>();
                 for (var slot : recipe.slots()) {
-                    budget.check();
+                    budget.charge(1);
                     if (slot.key().family() != null && !slot.key().entity()) firing.merge(slot.key().family(), slot.amount(), Math::addExact);
                 }
                 for (var need : firing.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     uses.merge(need.getKey(), count.getValue().multiply(BigInteger.valueOf(need.getValue())), BigInteger::add);
                     simultaneous.merge(need.getKey(), need.getValue(), Math::max);
                 }
@@ -1071,7 +1071,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var physical = new LinkedHashSet<Key<K>>(); physical.add(Key.physical(target));
             for (var source : auxiliary) {
                 for (var input : source.recipe().inputs()) for (var candidate : input.candidates()) {
-                    budget.check();
+                    budget.charge(1);
                     var key = candidate.stack().what();
                     if (key.family() == null && !physical.contains(key)) {
                         if (!budget.tryReserve(160)) return false;
@@ -1079,7 +1079,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                     }
                 }
                 for (var output : source.recipe().outputs()) {
-                    budget.check();
+                    budget.charge(1);
                     if (output.what().family() == null && sources.containsKey(source.binding()) && !produced.contains(output.what().physical())) {
                         if (!budget.tryReserve(160)) return false;
                         bytes += 160; produced.add(output.what().physical());
@@ -1088,13 +1088,13 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             }
             String binding = null; BigInteger cohort = null;
             for (var candidate : activations.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K state = candidate.getValue().state();
                 if (!produced.contains(state) || external.contains(state)) continue;
                 BigInteger needed = null;
                 int wearRules = 0;
                 for (String id : candidate.getValue().families()) {
-                    budget.check();
+                    budget.charge(1);
                     if (!uses.containsKey(id)) continue;
                     long capacity = families.get(id).capacity(state);
                     if (capacity <= 0) continue;
@@ -1132,10 +1132,10 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var view = new ArrayList<CapturedCatalog.Entry<Key<K>>>();
             var offered = activations.get(binding).families();
             for (var source : auxiliary) {
-                budget.check();
+                budget.charge(1);
                 boolean consumer = false;
                 if (selectedSources.contains(source.binding())) for (var input : source.recipe().inputs()) for (var candidate : input.candidates()) {
-                    budget.check(); var key = candidate.stack().what();
+                    budget.charge(1); var key = candidate.stack().what();
                     if (!key.entity() && key.family() != null && offered.contains(key.family())) consumer = true;
                 }
                 if (!consumer && !binding.equals(source.binding())) { view.add(source); continue; }
@@ -1154,7 +1154,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             for (var seed : seeds.entrySet()) {
                 boolean state = false;
                 for (var family : families.values()) {
-                    budget.check(); if (family.accepts(seed.getKey())) { state = true; break; }
+                    budget.charge(1); if (family.accepts(seed.getKey())) { state = true; break; }
                 }
                 if (!state) { var key = Key.physical(seed.getKey()); required.put(key, seed.getValue()); physical.add(key); }
             }
@@ -1162,7 +1162,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             entityUnionFloors.forEach((group, count) -> required.put(Key.entities(group), count));
             var available = new LinkedHashMap<Key<K>, BigInteger>(); var emitted = new LinkedHashSet<Key<K>>();
             for (var key : physical) {
-                budget.check(); long count = stock.getOrDefault(key.physical(), 0L);
+                budget.charge(1); long count = stock.getOrDefault(key.physical(), 0L);
                 if (count > 0) available.put(key, PlanningInventory.exactAmount(stock, key.physical()));
                 if (external.contains(key.physical())) emitted.add(key);
             }
@@ -1187,7 +1187,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         budget.release(supportMemory); supportMemory = 0;
         if (candidate != null) {
             long ports = 0;
-            for (var recipe : candidate.recipes().values()) { budget.check(); ports += recipe.slots().size(); }
+            for (var recipe : candidate.recipes().values()) { budget.charge(1); ports += recipe.slots().size(); }
             if (startSupportReplay(candidate, candidate.steps(), Map.of(), ports)) {
                 manufacturingReplay = true;
                 budget.note("candidate_state_manufacture", "restore; original_sources=true; negative_proofs=false");
@@ -1231,15 +1231,15 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         for (var transition : transitions.keySet()) {
             var recipe = proposed.recipes().get(transition.variant());
             for (var original : recipe.slots()) {
-                budget.check();
+                budget.charge(1);
                 if (original.key().family() == null || original.key().entity()) continue;
                 var used = families.get(original.key().family());
                 for (var actual : transition.slots()) {
-                    budget.check();
+                    budget.charge(1);
                     if (actual.inputSlot() != original.inputSlot()) continue;
                     K after = used.nominalAfterOne(actual.key());
                     for (var other : families.values()) {
-                        budget.check();
+                        budget.charge(1);
                         if (other.id().equals(used.id())) continue;
                         long before = other.accepts(actual.key()) ? other.capacity(actual.key()) : 0;
                         long retained = after != null && other.accepts(after) ? other.capacity(after) : 0;
@@ -1277,7 +1277,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!shared()) return false;
         var ids = new java.util.TreeSet<String>();
         for (int slot : slots) {
-            budget.check(); ids.add(blocked.slots().get(slot).key().family());
+            budget.charge(1); ids.add(blocked.slots().get(slot).key().family());
         }
         // A checked fragmented subset can contain several slots of just one
         // family. Its lifetime is not the obstruction: directly reuse that
@@ -1290,7 +1290,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         int producers = 0;
         for (var activating : activations.values()) {
             int accepted = 0;
-            for (String id : group) { budget.check(); if (activating.families().contains(id)) accepted++; }
+            for (String id : group) { budget.charge(1); if (activating.families().contains(id)) accepted++; }
             if (accepted > 0) { producers++; partial |= accepted < group.size(); }
         }
         // Identical eligibility has no Hall choice to expose. Whole-key
@@ -1298,11 +1298,11 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!partial && !fragmented) return false;
         BigInteger count = BigInteger.ZERO;
         for (var value : proposed.patternTimesExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var activating = activations.get(proposed.recipes().get(value.getKey()).binding());
             if (activating == null) continue;
             for (String id : group) {
-                budget.check();
+                budget.charge(1);
                 if (activating.families().contains(id)) { count = count.add(value.getValue()); break; }
             }
         }
@@ -1319,12 +1319,12 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!existing && !reserve(256L + 64L * group.size() + 256L * producers)) return true;
         entityUnionFloors.put(group, required); refinements++;
         if (!existing) for (int i = 0; i < auxiliary.size(); i++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var old = auxiliary.get(i);
             var activating = activations.get(old.binding());
             if (activating == null) continue;
             boolean relevant = false;
-            for (String id : group) { budget.compilationCheck(); if (activating.families().contains(id)) { relevant = true; break; } }
+            for (String id : group) { budget.compilationCharge(1); if (activating.families().contains(id)) { relevant = true; break; } }
             if (!relevant) continue;
             var outputs = new ArrayList<>(old.recipe().outputs());
             outputs.add(new CapturedRecipe.Amount<>(Key.<K>entities(group), 1));
@@ -1344,7 +1344,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             // order / replacement recovery path and normal hot path unchanged.
             K first = null; boolean alternatives = false;
             for (String id : proposed.patternTimesExact().keySet()) {
-                budget.check(); var recipe = proposed.recipes().get(id);
+                budget.charge(1); var recipe = proposed.recipes().get(id);
                 var activating = activations.get(recipe.binding());
                 if (activating != null) {
                     if (first == null) first = activating.state();
@@ -1368,11 +1368,11 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             try {
                 var states = new ArrayList<K>();
                 for (String id : proposed.patternTimesExact().keySet()) {
-                    budget.check(); var activating = activations.get(proposed.recipes().get(id).binding());
+                    budget.charge(1); var activating = activations.get(proposed.recipes().get(id).binding());
                     if (activating != null) states.add(activating.state());
                 }
                 if (replayAdditional != null) for (String id : replayAdditional.keySet()) {
-                    budget.check(); states.add(activations.get(id).state());
+                    budget.charge(1); states.add(activations.get(id).state());
                 }
                 quantified = choiceRepair.refineCosts(family, new ArrayList<>(families.values()), states);
             } finally { budget.release(bytes); }
@@ -1403,7 +1403,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (orderTried || !shared()) return false;
         long ports = 0;
         for (String id : proposed.patternTimesExact().keySet()) {
-            budget.check();
+            budget.charge(1);
             var recipe = proposed.recipes().get(id);
             ports += recipe.inputs().size() + recipe.outputs().size();
         }
@@ -1416,7 +1416,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var available = new LinkedHashMap<Key<K>, BigInteger>();
             var supplied = new LinkedHashSet<Key<K>>();
             for (String id : proposed.patternTimesExact().keySet()) for (var key : proposed.recipes().get(id).inputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (key.family() != null) continue;
                 long count = stock.getOrDefault(key.physical(), 0L);
                 if (count > 0) available.put(key, PlanningInventory.exactAmount(stock, key.physical()));
@@ -1440,7 +1440,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!orderRepair.beginFeedback()) return;
         long bytes = 512L + 96L * proposed.patternTimesExact().size();
         for (String id : proposed.patternTimesExact().keySet()) {
-            budget.check(); bytes += 320L * proposed.recipes().get(id).slots().size();
+            budget.charge(1); bytes += 320L * proposed.recipes().get(id).slots().size();
         }
         if (!budget.tryReserve(bytes)) return;
         try {
@@ -1449,12 +1449,12 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var consumers = new LinkedHashMap<String, Set<String>>();
             var states = new LinkedHashSet<K>();
             for (String id : proposed.patternTimesExact().keySet()) {
-                budget.check();
+                budget.charge(1);
                 var recipe = proposed.recipes().get(id);
                 var activation = activations.get(recipe.binding());
                 if (activation != null) states.add(activation.state());
                 for (var slot : recipe.slots()) {
-                    budget.check();
+                    budget.charge(1);
                     if (slot.key().family() == null || slot.key().entity()) continue;
                     consumers.computeIfAbsent(slot.key().family(), k -> new LinkedHashSet<>()).add(id);
                 }
@@ -1466,7 +1466,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                     if (from.getKey().equals(to.getKey())) continue;
                     var protectedRule = families.get(to.getKey());
                     for (K state : states) {
-                        budget.check();
+                        budget.charge(1);
                         if (!used.accepts(state) || used.capacity(state) <= 0) continue;
                         long before = protectedRule.accepts(state) ? protectedRule.capacity(state) : 0;
                         if (before <= 0) continue;
@@ -1474,7 +1474,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                         long retained = after != null && protectedRule.accepts(after) ? protectedRule.capacity(after) : 0;
                         if (retained >= before) continue;
                         for (String earlier : to.getValue()) for (String later : from.getValue()) {
-                            budget.check(); if (orderRepair.preferBefore(earlier, later)) hints++;
+                            budget.charge(1); if (orderRepair.preferBefore(earlier, later)) hints++;
                         }
                         break;
                     }
@@ -1491,13 +1491,13 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         for (var transition : transitions.keySet()) {
             boolean otherRule = false;
             for (var slot : proposed.recipes().get(transition.variant()).slots()) {
-                budget.check();
+                budget.charge(1);
                 if (slot.key().family() != null && !slot.key().entity() && !family.id().equals(slot.key().family())) otherRule = true;
             }
             if (!otherRule) continue;
             BigInteger before = BigInteger.ZERO, after = BigInteger.ZERO;
             for (var slot : transition.slots()) {
-                budget.check();
+                budget.charge(1);
                 long capacity = family.accepts(slot.key()) ? family.capacity(slot.key()) : 0;
                 if (capacity > 0) {
                     var amount = BigInteger.valueOf(slot.amount());
@@ -1505,7 +1505,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                 }
             }
             for (var output : transition.outputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 long capacity = family.accepts(output.getKey()) ? family.capacity(output.getKey()) : 0;
                 if (capacity > 0) {
                     var amount = BigInteger.valueOf(output.getValue());
@@ -1544,7 +1544,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         restorationWord = word; cursor = new PlanCursor(word);
         parallelRecipe = null;
         for (var value : proposed.patternTimesExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             String binding = proposed.recipes().get(value.getKey()).binding();
             if (!activations.containsKey(binding)) continue;
             if (!unclaimed.containsKey(binding) && !reserve(224)) return;
@@ -1554,7 +1554,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                 unclaimed.size() == 1 && proposed.patternTimesExact().size() == 2 && seeds.isEmpty())
             pairStockedTools();
         if (replayAdditional != null) for (var value : replayAdditional.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!reserve(320)) return;
             var activating = activations.get(value.getKey());
             unclaimed.merge(value.getKey(), value.getValue(), BigInteger::add);
@@ -1567,13 +1567,13 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (choiceRepair == null && shared() && !seeds.isEmpty()) {
             for (var family : families.values()) {
                 for (var seed : seeds.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (seed.getValue() <= 0 || !family.accepts(seed.getKey()) || family.capacity(seed.getKey()) <= 0) continue;
                     // Uniform rules cannot distinguish a reserved state from
                     // a flexible substitute and would bias toward needless wear.
                     boolean discriminates = false;
                     for (var id : unclaimed.keySet()) {
-                        budget.check();
+                        budget.charge(1);
                         var state = activations.get(id).state();
                         if (!family.accepts(state) || family.capacity(state) <= 0) { discriminates = true; break; }
                     }
@@ -1605,7 +1605,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             if (source == null) return;
             int index = -1;
             for (int i = 0; i < recipe.slots().size(); i++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var slot = recipe.slots().get(i);
                 if (slot.key().family() == null) continue;
                 if (index >= 0 || slot.key().entity() || slot.amount() != 1 || slot.inputSlot() < 0) return;
@@ -1619,7 +1619,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             var input = source.recipe().inputs().get(slot);
             if (input.multiplier() != 1) return;
             for (var candidate : input.candidates()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 K state = candidate.stack().what();
                 var rule = candidate.family() == null ? null : families.get(candidate.family().id());
                 if (rule == null || candidate.configuration() || candidate.reusable() || candidate.stack().amount() != 1 ||
@@ -1659,21 +1659,21 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     private boolean advanceActivations(StateFamily<K> family, GraphRecipe<Key<K>> recipe) {
         boolean changed = false;
         for (var value : unclaimed.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var activating = activations.get(value.getKey());
             if (value.getValue().signum() <= 0) continue;
             boolean relevant = activating.families().contains(family.id());
             // An extra entity for another slot can free a shared eligible key
             // for the failed slot through an augmenting path.
             if (!relevant && shared()) for (var slot : recipe.slots()) {
-                budget.check();
+                budget.charge(1);
                 if (slot.key().family() != null && !slot.key().entity() && activating.families().contains(slot.key().family())) { relevant = true; break; }
             }
             if (!relevant) continue;
             K state = activating.state();
             BigInteger available = external.contains(state) ? value.getValue() : free.getOrDefault(state, BigInteger.ZERO);
             for (var slot : recipe.slots()) {
-                budget.check();
+                budget.charge(1);
                 if (slot.key().family() == null && state.equals(slot.key().physical()))
                     available = available.subtract(BigInteger.valueOf(slot.amount()));
             }
@@ -1696,10 +1696,10 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     private boolean refineCapacity(StateFamily<K> family) {
         BigInteger firings = BigInteger.ZERO;
         for (var value : proposed.patternTimesExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var recipe = proposed.recipes().get(value.getKey());
             for (var slot : recipe.slots()) {
-                budget.check();
+                budget.charge(1);
                 if (!slot.key().entity() && family.id().equals(slot.key().family())) { firings = firings.add(value.getValue()); break; }
             }
         }
@@ -1707,7 +1707,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (horizon <= 0 || horizon >= capacityCaps.getOrDefault(family.id(), Long.MAX_VALUE)) return false;
         boolean stronger = false;
         for (var value : proposed.patternTimesExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var activating = activations.get(proposed.recipes().get(value.getKey()).binding());
             if (activating != null && activating.families().contains(family.id()) && family.capacity(activating.state()) > horizon) {
                 stronger = true; break;
@@ -1722,7 +1722,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!capacityCaps.containsKey(family.id()) && !reserve(128)) return true;
         capacityCaps.put(family.id(), horizon); refinements++;
         for (int i = 0; i < auxiliary.size(); i++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var old = auxiliary.get(i);
             var activating = activations.get(old.binding());
             if (activating == null || !activating.families().contains(family.id())) continue;
@@ -1746,7 +1746,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (!shared() && !entityFamilies.contains(family.id())) return false;
         BigInteger count = BigInteger.ZERO;
         for (var value : proposed.patternTimesExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             var activating = activations.get(proposed.recipes().get(value.getKey()).binding());
             if (activating != null && activating.families().contains(family.id())) count = count.add(value.getValue());
         }
@@ -1788,16 +1788,16 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
 
     private void restoreInitialFree() {
         if (!replayOnly) {
-            for (var value : stock.entrySet()) { budget.check(); free.put(value.getKey(), PlanningInventory.exactAmount(stock, value.getKey())); }
+            for (var value : stock.entrySet()) { budget.charge(1); free.put(value.getKey(), PlanningInventory.exactAmount(stock, value.getKey())); }
             return;
         }
         // A bounded replay must not scan/copy the unrelated captured stock.
         for (var count : proposed.patternTimesExact().entrySet()) for (var slot : proposed.recipes().get(count.getKey()).slots()) {
-            budget.check();
+            budget.charge(1);
             if (slot.key().family() == null) free.put(slot.key().physical(), PlanningInventory.exactAmount(stock, slot.key().physical()));
         }
         for (String id : replayAdditional.keySet()) {
-            budget.check(); K state = activations.get(id).state();
+            budget.charge(1); K state = activations.get(id).state();
             free.put(state, PlanningInventory.exactAmount(stock, state));
         }
     }
@@ -1828,7 +1828,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         var iterator = pool.entrySet().iterator();
         while (iterator.hasNext()) {
             var value = iterator.next();
-            budget.check();
+            budget.charge(1);
             K state = value.getKey();
             long before = family.accepts(state) ? family.capacity(state) : 0;
             if (before <= 0) {
@@ -1863,7 +1863,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     private boolean usable(K state, StateFamily<K> used) {
         if (!shared()) return used.accepts(state) && used.capacity(state) > 0;
         for (var family : families.values()) {
-            budget.check();
+            budget.charge(1);
             if (family.accepts(state) && family.capacity(state) > 0) return true;
         }
         return false;

@@ -167,7 +167,7 @@ final class CountTransfers<K> implements AutoCloseable {
             default -> { }
         }
         do {
-            budget.check();
+            budget.charge(1);
             switch (phase) {
                 case ROOT -> {
                     if (!roots.hasNext()) {
@@ -304,7 +304,7 @@ final class CountTransfers<K> implements AutoCloseable {
     // piecewise affine. Quote first activation, full coverage and the
     // opening and final stock breakpoints before streaming interior repetitions.
     private void choose() {
-        budget.check();
+        budget.charge(1);
         if (action == null) {
             var cycles = cycling.actions();
             int primitive = nextAction - cycles.size();

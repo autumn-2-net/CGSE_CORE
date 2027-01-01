@@ -77,10 +77,18 @@ public final class GraphSourceSliceTest {
                 // Missing inputs, propagation with 2n wakeups, repricing.
                 long grant = mode == 0 ? 0 : mode == 2 ? 7L * UNIT : 1;
                 long actual = drive(b, rank::step, grant);
-                long discover = mode == 3 ? (4L * n + 6) * UNIT : 0;
+                // Local discovery visits one key and one source per recipe plus every input.
+                long recipesVisited = n + 2L;
+                long arcs = 2L * n + 1;
+                long discover = mode == 3 ? (2 * recipesVisited + arcs) * UNIT : 0;
                 check(actual == (13L * n + 13) * SCAN + discover, "ranking revisited work");
                 long assigned = drive(b, () -> route.step(rank), grant);
-                check(assigned == (6L * n + 8) * UNIT && route.result().isEmpty(), "different route or charge");
+                // One selection and one commit per recipe, score and expand
+                // each input, then inspect the one raw material.
+                long expected = (2 * recipesVisited + 2 * arcs + 1) * UNIT;
+                check(assigned == expected && route.result().isEmpty(), "different route or charge");
+                long end = b.threadSearchTicks();
+                check(rank.step() && route.step(rank) && b.threadSearchTicks() == end, "billed a finished cursor");
                 var value = score(rank, -1, join, true, 1, false);
                 check(value.cost() == n && value.depth() == (mode == 3 ? 0 : 2 * n), "local/global label drift");
             }

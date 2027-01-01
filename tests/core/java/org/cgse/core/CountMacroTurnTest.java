@@ -47,7 +47,7 @@ public final class CountMacroTurnTest {
                     throw new AssertionError("Held the first lease through the entire catalog");
                 var peer = queue.select();
                 if (peer == compilerTask) throw new AssertionError("A ready peer missed its turn");
-                try (var ignored = peer.begin()) { budget.check(); }
+                try (var ignored = peer.begin()) { budget.charge(1); }
             } finally {
                 queue.finish();
             }

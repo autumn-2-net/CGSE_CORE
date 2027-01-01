@@ -142,7 +142,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             else { phase = Phase.DONE; return true; }
             return false;
         }
-        budget.check();
+        budget.charge(1);
         if (finite != null) {
             inspectConversions();
             return false;
@@ -689,7 +689,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         boolean hasNext() { return cursor.hasNext(); }
 
         K apply(Map<K, Long> seeds) {
-            budget.check();
+            budget.charge(1);
             var loan = cursor.next();
             seeds.merge(loan.getKey(), loan.getValue(), Math::max);
             return loan.getKey();

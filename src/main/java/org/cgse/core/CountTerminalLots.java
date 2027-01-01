@@ -89,7 +89,7 @@ final class CountTerminalLots<K> {
     // inserted column across a worker handoff.
     private boolean reorder() {
         while (sorted < last) {
-            budget.check();
+            budget.charge(1);
             if (position > 0 && owner(position) == owner(position - 1)
                     && later(order[position - 1], order[position])) {
                 int x = order[position];
@@ -228,13 +228,13 @@ final class CountTerminalLots<K> {
     // the scarce stages before branching on high-multiplicity stages.
     private boolean permute() {
         while (tight.prefix < last) {
-            budget.check();
+            budget.charge(1);
             int i = ++tight.prefix;
             tight.offsets[i] += tight.offsets[i - 1];
             if (budget.yieldRequested()) return false;
         }
         while (tight.assigned < last) {
-            budget.check();
+            budget.charge(1);
             int i = tight.assigned++;
             tight.positions[tight.offsets[tight.offers[owner(i)] - 1]++] = i;
             if (budget.yieldRequested()) return false;
@@ -328,11 +328,11 @@ final class CountTerminalLots<K> {
                     .subtract(need[cut.key].min(ZERO));
             var size = stride[cut.key];
             if (!size.equals(ONE)) space = space.divide(size).multiply(size);
-            budget.check();
+            budget.charge(1);
             for (var f : floors.get(cut.key)) {
                 if (tight == null && rank[f.owner] <= rank[owner(index)]) break;
                 if (f.owner == owner(index)) continue;
-                budget.check();
+                budget.charge(1);
                 if (need[f.owner].signum() > 0)
                     space = space.subtract(ceil(round(f.owner, need[f.owner]).multiply(f.rate.cost), f.rate.size));
             }
@@ -401,7 +401,7 @@ final class CountTerminalLots<K> {
         }
         limit[index] = limit[index].min(n.divide(size));
         if (suffix.equals(ONE)) return selected[j].compareTo(limit[index]) <= 0;
-        budget.check();
+        budget.charge(1);
         var common = suffix.gcd(size);
         var qr = n.subtract(selected[j].multiply(size)).divideAndRemainder(common);
         if (qr[1].signum() != 0) return false;
@@ -416,7 +416,7 @@ final class CountTerminalLots<K> {
         if (sorted < last && !reorder()) return false;
         if (tight != null && need == ordinary && !permute()) return false;
         if (build > 0) { coefficients(); return false; }
-        budget.check();
+        budget.charge(1);
         if (!back) {
             int owner = owner(index);
             var max = limit[index] = ceil(need[owner], lot[order[index]]);

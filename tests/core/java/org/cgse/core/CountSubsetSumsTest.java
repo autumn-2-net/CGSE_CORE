@@ -25,7 +25,7 @@ public final class CountSubsetSumsTest {
         var budget = new PlanningBudget(0, 50_000, 1L << 20, () -> false, System::nanoTime);
         try (var sums = new CountSubsetSums(257, 257, 257, budget)) {
             for (int i = 0; i < 257; i++) do {
-                budget.check();
+                budget.charge(1);
                 sums.step(i, 1);
             } while (!sums.shifted());
             if (sums.selected() != 257 || sums.predecessor(257) != 256) throw new AssertionError("index truncation");
@@ -45,7 +45,7 @@ public final class CountSubsetSumsTest {
             for (int i = 0; i < weights.length && sums.selected() < 0; i++) {
                 if (weights[i] > cap) continue;
                 do {
-                    budget.check();
+                    budget.charge(1);
                     sums.step(i, weights[i]);
                     if (sums.refused()) throw new AssertionError("unused pages were reserved");
                 } while (!sums.shifted() && sums.selected() < 0);

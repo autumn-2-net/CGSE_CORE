@@ -120,7 +120,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                         if (program == null) {
                             var route = routes.get(index - fixed);
                             if (!reserve(Program.bytes(route, true))) return done = true;
-                            budget.check();
+                            budget.charge(1);
                             rates.computeIfAbsent(route.fuel, unused -> new LinkedHashMap<>())
                                     .merge(route.catalyst, route, (a, b) -> compareRates(a, b) >= 0 ? a : b);
                             program = new Program<>(route, true);
@@ -141,7 +141,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                             sources = group.getValue().values().iterator();
                             credit = BigInteger.ZERO;
                         }
-                        budget.check();
+                        budget.charge(1);
                         var route = sources.next();
                         credit = credit.add(available(opening, route.catalyst).max(BigInteger.ZERO)
                                 .multiply(BigInteger.valueOf(route.fuelUnits)).divide(BigInteger.valueOf(route.catalystUnits)));
@@ -273,8 +273,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                     long needed = counting.nextIndexBytes();
                     if (needed > indexBytes && !budget.tryReserveSpare(needed - indexBytes)) return true;
                     indexBytes = Math.max(indexBytes, needed);
-                    budget.check();
-                    if (counting.step(null)) {
+                    if (counting.stepOnce(budget)) {
                         counts = counting.result();
                         counting = null;
                     }
@@ -381,7 +380,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                 int n = routes.size();
                 do {
                     if (!greedy && variable < values.length) {
-                        budget.check();
+                        budget.charge(1);
                         var value = values[variable];
                         if (value.signum() < 0 || value.compareTo(upper[variable++]) > 0) return true;
                     } else if (!greedy && row < rows.size()) {
@@ -390,7 +389,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                             terms = constraint.terms().entrySet().iterator();
                             sum = BigInteger.ZERO;
                         }
-                        budget.check();
+                        budget.charge(1);
                         if (terms.hasNext()) {
                             var term = terms.next();
                             sum = sum.add(term.getValue().multiply(values[term.getKey()]));
@@ -400,7 +399,7 @@ final class CountRecoveryFuel<K> implements AutoCloseable {
                         terms = null;
                         row++;
                     } else if (route < n) {
-                        budget.check();
+                        budget.charge(1);
                         var current = routes.get(route);
                         BigInteger count = joint ? values[route] : runs[route];
                         BigInteger burn = values[joint ? n + route : route];

@@ -75,7 +75,7 @@ final class CountDemandIndex<K> implements AutoCloseable {
 
     private long measure() {
         if (row < model.constraints.size()) {
-            budget.check();
+            budget.charge(1);
             var constraint = model.constraints.get(row++);
             entries += constraint.terms().size();
             if (constraint.upper().bitLength() > 1024) stage = Stage.DECLINED;
@@ -103,7 +103,7 @@ final class CountDemandIndex<K> implements AutoCloseable {
             }
             return;
         }
-        budget.check();
+        budget.charge(1);
         var recipe = model.recipes.get(column);
         if (!structuralOnly) {
             ids.put(recipe.id(), column);
@@ -126,7 +126,7 @@ final class CountDemandIndex<K> implements AutoCloseable {
             model.constraints.set(row++, projection.result);
             projection = null;
         } else if (row < model.constraints.size()) {
-            budget.check();
+            budget.charge(1);
             var source = model.constraints.get(row);
             if (!source.terms().containsKey(omittedColumn)) { row++; return; }
             long bytes = CountRefinedProjection.projectedBytes(source);
@@ -165,11 +165,11 @@ final class CountDemandIndex<K> implements AutoCloseable {
             }
         }
         if (sources != null && sources.hasNext()) {
-            budget.check();
+            budget.charge(1);
             var id = ids.get(sources.next().id());
             if (id != null && constraint.terms().getOrDefault(id, BigInteger.ZERO).signum() < 0) choose(id);
         } else if (terms.hasNext()) {
-            budget.check();
+            budget.charge(1);
             var term = terms.next();
             columns.get(term.getKey()).add(new Incidence(row, term.getValue()));
             if (term.getValue().signum() < 0) choose(term.getKey());

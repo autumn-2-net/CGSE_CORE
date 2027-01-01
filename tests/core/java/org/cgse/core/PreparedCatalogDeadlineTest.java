@@ -14,8 +14,8 @@ public final class PreparedCatalogDeadlineTest {
 
     private static PlanningBudget exhausted() {
         var budget = new PlanningBudget(0, 1, 1, 0, 1, () -> false, System::nanoTime);
-        budget.check();
-        budget.compilationCheck();
+        budget.charge(1);
+        budget.compilationCharge(1);
         budget.enableAlgorithmMetrics();
         return budget;
     }

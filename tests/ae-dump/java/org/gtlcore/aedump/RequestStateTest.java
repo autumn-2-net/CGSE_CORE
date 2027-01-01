@@ -62,7 +62,7 @@ public final class RequestStateTest {
 
         budget = new PlanningBudget(0, 1_000_000, () -> false);
         // Exhaust only FULL; recovery owns the same limits with fresh counters.
-        for (int i = 0; i < 1_000_000; i++) budget.check();
+        for (int i = 0; i < 1_000_000; i++) budget.charge(1);
         var fallback = request(compiler, Map.of(), Set.of(), true, budget);
         host = new Host(fallback);
         plan = finish(fallback, budget);

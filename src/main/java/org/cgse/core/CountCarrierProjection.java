@@ -115,7 +115,7 @@ final class CountCarrierProjection implements CountContinuation {
     }
 
     private void domain() {
-        budget.check();
+        budget.charge(1);
         int j = cursor++;
         if (low[j] == null || high[j] == null || low[j].compareTo(high[j]) > 0) {
             decline();
@@ -229,7 +229,7 @@ final class CountCarrierProjection implements CountContinuation {
             else stage = Stage.TABLE;
             return;
         }
-        budget.check();
+        budget.charge(1);
         int j = cursor++;
         if (signs[j] == 3) return;
         if (signs[j] == 0 || !budget.tryReserve(640L)) {

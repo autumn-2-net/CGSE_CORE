@@ -45,10 +45,10 @@ final class CountVectorNeighborhood implements CountContinuation {
                                                   BigInteger[] upper, PlanningBudget budget, boolean centered) {
         if (upper.length != lower.length || rows.isEmpty()) return null;
         long terms = 0;
-        for (var row : rows) { budget.check(); terms += row.terms().size(); }
+        for (var row : rows) { budget.charge(1); terms += row.terms().size(); }
         int free = 0;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (upper[i] == null || lower[i].compareTo(upper[i]) > 0 ||
                     !Double.isFinite(lower[i].doubleValue()) || !Double.isFinite(upper[i].doubleValue())) return null;
             if (!lower[i].equals(upper[i])) free++;
@@ -90,7 +90,6 @@ final class CountVectorNeighborhood implements CountContinuation {
         budget.checkpoint();
         long before = budget.threadTicks();
         try {
-            if (!relaxation.pending()) budget.check();
             if (centered && !centerReady) return center();
             if (point == null) {
                 try (var result = relaxation.pending() ? relaxation.resume() :
@@ -102,7 +101,7 @@ final class CountVectorNeighborhood implements CountContinuation {
                     point = result.point.clone();
                     var seed = new BigInteger[point.length];
                     for (int i = 0; i < point.length; i++) {
-                        budget.check();
+                        budget.charge(1);
                         if (!Double.isFinite(point[i]) || point[i] < lower[i].doubleValue() - 1e-5 ||
                                 point[i] > upper[i].doubleValue() + 1e-5) return finish("invalid_hint");
                         seed[i] = BigInteger.valueOf(Math.round(point[i])).max(lower[i]).min(upper[i]);
@@ -143,7 +142,7 @@ final class CountVectorNeighborhood implements CountContinuation {
                 var local = repair.search.counts();
                 if (local != null) {
                     for (int i = 0; i < repair.free.length; i++) {
-                        budget.check();
+                        budget.charge(1);
                         repair.seed[repair.free[i]] = local[i];
                     }
                     if (valid(repair.seed)) {
@@ -172,7 +171,7 @@ final class CountVectorNeighborhood implements CountContinuation {
             planes = new Plane[rows.size()];
             point = new double[lower.length];
             for (int i = 0; i < point.length; i++) {
-                budget.check(); point[i] = lower[i].doubleValue() / 2 + upper[i].doubleValue() / 2;
+                budget.charge(1); point[i] = lower[i].doubleValue() / 2 + upper[i].doubleValue() / 2;
             }
         }
         if (centerRow == 0 && stableProposals()) {
@@ -183,7 +182,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         }
         if (centerRow == 0) {
             if (previous == null) previous = new double[point.length];
-            for (int i = 0; i < point.length; i++) { budget.check(); previous[i] = point[i]; }
+            for (int i = 0; i < point.length; i++) { budget.charge(1); previous[i] = point[i]; }
         }
         var plane = planes[centerRow];
         double activity = 0;
@@ -195,7 +194,7 @@ final class CountVectorNeighborhood implements CountContinuation {
             int at = 0;
             double norm = 0;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int i = term.getKey();
                 if (i < 0 || i >= point.length) return finish("invalid_center");
                 double a = term.getValue().doubleValue();
@@ -205,7 +204,7 @@ final class CountVectorNeighborhood implements CountContinuation {
             plane = planes[centerRow] = new Plane(column, weight, row.upper().doubleValue(), norm);
         } else {
             for (int j = 0; j < plane.column.length; j++) {
-                budget.check();
+                budget.charge(1);
                 activity += plane.weight[j] * point[plane.column[j]];
             }
         }
@@ -214,7 +213,7 @@ final class CountVectorNeighborhood implements CountContinuation {
             double delta = (plane.rhs - activity) / plane.norm;
             if (!Double.isFinite(delta)) return finish("invalid_center");
             for (int j = 0; j < plane.column.length; j++) {
-                budget.check();
+                budget.charge(1);
                 int i = plane.column[j];
                 point[i] = Math.max(lower[i].doubleValue(), Math.min(upper[i].doubleValue(), point[i] + delta * plane.weight[j]));
             }
@@ -233,7 +232,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         boolean same = true;
         double delta = 0;
         for (int i = 0; i < point.length; i++) {
-            budget.check();
+            budget.charge(1);
             double width = upper[i].doubleValue() - lower[i].doubleValue();
             if (width > 0) delta += Math.abs(point[i] - previous[i]) / width;
             double offset = rounding.nextDouble();
@@ -250,7 +249,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         var seed = new BigInteger[lower.length];
         var rounding = centered ? new Random(172937L) : null;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             long rounded = centered && attempt == 0 ? (long) Math.floor(point[i] + rounding.nextDouble()) : Math.round(point[i]);
             seed[i] = BigInteger.valueOf(rounded).max(lower[i]).min(upper[i]);
             if (repairEnabled && !lower[i].equals(upper[i])) ranked.add(i);
@@ -264,16 +263,16 @@ final class CountVectorNeighborhood implements CountContinuation {
         // smaller nearest-rounding core. Every fixing is a candidate restriction,
         // never a change to the original domain.
         var random = new Random(731243L + (centered ? 1 - attempt : attempt == 2 ? 0 : attempt));
-        for (int i = ranked.size(); i > 1; i--) { budget.check(); Collections.swap(ranked, i - 1, random.nextInt(i)); }
+        for (int i = ranked.size(); i > 1; i--) { budget.charge(1); Collections.swap(ranked, i - 1, random.nextInt(i)); }
         // Leave larger stock ranges available to repair spill between production lines.
         // The first LP trial orders fractionals before all other coordinates.
         if (centered || attempt > 0) ranked.sort((i, j) -> {
-            budget.check();
+            budget.charge(1);
             return upper[j].subtract(lower[j]).compareTo(upper[i].subtract(lower[i]));
         });
-        if (!centered) ranked.sort(Comparator.comparingInt(i -> { budget.check(); return fractional(i) ? 0 : 1; }));
+        if (!centered) ranked.sort(Comparator.comparingInt(i -> { budget.charge(1); return fractional(i) ? 0 : 1; }));
         int fractional = 0;
-        for (int i : ranked) { budget.check(); if (!centered && fractional(i)) fractional++; }
+        for (int i : ranked) { budget.charge(1); if (!centered && fractional(i)) fractional++; }
         int width = preferredWidth(centered, attempt);
         // A wide fractional support may exceed the usual neighborhood.
         // Keep it intact whenever this still leaves a strict projection.
@@ -282,13 +281,13 @@ final class CountVectorNeighborhood implements CountContinuation {
         int[] map = new int[lower.length]; Arrays.fill(map, -1);
         var lo = new BigInteger[free.length]; var hi = new BigInteger[free.length];
         for (int i = 0; i < free.length; i++) {
-            budget.check(); int id = free[i]; map[id] = i; lo[i] = lower[id]; hi[i] = upper[id];
+            budget.charge(1); int id = free[i]; map[id] = i; lo[i] = lower[id]; hi[i] = upper[id];
         }
         var projected = new ArrayList<ExactLinearProgram.Constraint>();
         for (var row : rows) {
             var rhs = row.upper(); var terms = new TreeMap<Integer, BigInteger>();
             for (var term : row.terms().entrySet()) {
-                budget.check(); int id = term.getKey(); var a = term.getValue();
+                budget.charge(1); int id = term.getKey(); var a = term.getValue();
                 if (map[id] >= 0) terms.put(map[id], a);
                 else {
                     budget.operation(PlanningBudget.Operation.INTEGER, Math.max(rhs.bitLength(), a.bitLength() + seed[id].bitLength()));
@@ -306,12 +305,12 @@ final class CountVectorNeighborhood implements CountContinuation {
     private boolean fractional(int i) { return Math.abs(point[i] - Math.rint(point[i])) > 1e-6; }
     private boolean valid(BigInteger[] value) {
         for (int i = 0; i < value.length; i++) {
-            budget.check(); if (value[i].compareTo(lower[i]) < 0 || value[i].compareTo(upper[i]) > 0) return false;
+            budget.charge(1); if (value[i].compareTo(lower[i]) < 0 || value[i].compareTo(upper[i]) > 0) return false;
         }
         for (var row : rows) {
             var sum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check(); var a = term.getValue(); var x = value[term.getKey()];
+                budget.charge(1); var a = term.getValue(); var x = value[term.getKey()];
                 budget.operation(PlanningBudget.Operation.INTEGER, Math.max(sum.bitLength(), a.bitLength() + x.bitLength()));
                 sum = sum.add(a.multiply(x));
             }

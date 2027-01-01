@@ -51,7 +51,7 @@ final class StateEntityCohorts<K> implements AutoCloseable {
     boolean step() {
         budget.checkpoint();
         if (done) return true;
-        budget.check();
+        budget.charge(1);
         switch (phase) {
             case THRESHOLD -> {
                 if (active == fixed) { possible = done = true; return true; }
@@ -83,26 +83,26 @@ final class StateEntityCohorts<K> implements AutoCloseable {
     }
 
     private boolean augment(int start) {
-        for (int d = 0; d < active; d++) { budget.check(); parentDemand[d] = -1; }
-        for (int s = 0; s < width; s++) { budget.check(); parentSupply[s] = -1; }
+        for (int d = 0; d < active; d++) { budget.charge(1); parentDemand[d] = -1; }
+        for (int s = 0; s < width; s++) { budget.charge(1); parentSupply[s] = -1; }
         int head = 0, tail = 0; queue[tail++] = start; parentDemand[start] = -2;
         while (head < tail) {
             int d = queue[head++];
             for (int s = 0; s < width; s++) {
-                budget.check();
+                budget.charge(1);
                 if (!allowed[d * width + s] || parentSupply[s] != -1) continue;
                 parentSupply[s] = d;
                 if (used[s] < capacity[s]) {
                     used[s]++;
                     for (int to = s; ; ) {
-                        budget.check(); int slot = parentSupply[to], previous = assigned[slot];
+                        budget.charge(1); int slot = parentSupply[to], previous = assigned[slot];
                         assigned[slot] = to;
                         if (slot == start) return true;
                         to = previous;
                     }
                 }
                 for (int other = 0; other < active; other++) {
-                    budget.check();
+                    budget.charge(1);
                     if (parentDemand[other] != -1 || assigned[other] != s) continue;
                     parentDemand[other] = s; queue[tail++] = other;
                 }
@@ -120,13 +120,13 @@ final class StateEntityCohorts<K> implements AutoCloseable {
         if (!done || possible || memory == 0) return null;
         var slots = new ArrayList<Integer>();
         for (int d = 0; d < active; d++) {
-            budget.check();
+            budget.charge(1);
             if (parentDemand[d] != -1) {
                 slots.add(demands.get(d).slot());
             }
         }
         long available = 0;
-        for (int s = 0; s < width; s++) { budget.check(); if (parentSupply[s] != -1) available += capacity[s]; }
+        for (int s = 0; s < width; s++) { budget.charge(1); if (parentSupply[s] != -1) available += capacity[s]; }
         if (slots.isEmpty() || available >= slots.size()) throw new IllegalStateException("Invalid cohort deficit");
         return new Deficit(List.copyOf(slots), threshold, (int) available);
     }

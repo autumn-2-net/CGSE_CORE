@@ -187,7 +187,7 @@ final class CountHermite implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

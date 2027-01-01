@@ -131,7 +131,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
                 }
                 if (sources != null) {
                     if (sources.hasNext()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (sources.next() != pending) continue;
                         add(pending);
                     }

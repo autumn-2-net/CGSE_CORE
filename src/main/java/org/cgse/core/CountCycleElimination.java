@@ -43,7 +43,7 @@ final class CountCycleElimination implements AutoCloseable {
     boolean step() {
         proposal = null;
         if (declined || rows.size() < 2 || pivot == rows.size()) return true;
-        budget.check();
+        budget.charge(1);
         // A single return path often closes the loop. Follow it before
         // visiting the other incidences in the elimination matrix.
         if (!matrix) {
@@ -104,8 +104,8 @@ final class CountCycleElimination implements AutoCloseable {
 
     private long magnitude(Row row) {
         long bytes = (row.upper.bitLength() + 7L) / 8;
-        for (var a : row.terms.values()) { budget.check(); bytes += (a.bitLength() + 7L) / 8; }
-        for (var a : row.parents.values()) { budget.check(); bytes += (a.bitLength() + 7L) / 8; }
+        for (var a : row.terms.values()) { budget.charge(1); bytes += (a.bitLength() + 7L) / 8; }
+        for (var a : row.parents.values()) { budget.charge(1); bytes += (a.bitLength() + 7L) / 8; }
         return bytes;
     }
 

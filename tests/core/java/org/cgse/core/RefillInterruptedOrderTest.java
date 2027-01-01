@@ -36,7 +36,7 @@ public final class RefillInterruptedOrderTest {
         var saved = order(n, rotation, 3, copy);
         var next = order(n, (rotation + 1) % n, 2, !copy);
         var budget = new PlanningBudget(0, 1, () -> false);
-        budget.check();
+        budget.charge(1);
         var before = budget.nodes();
         // On the first cut, no new charged comparison is possible.
         var retained = RefillPublication.interrupted(saved, next, budget);

@@ -103,7 +103,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
     private boolean prepare() {
         if (rows.hasNext()) {
             for (K key : rows.next().inputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!produced.contains(key) && !supplied.contains(key)) {
                     if (!reserve(96)) return done = true;
                     supplied.add(key);
@@ -115,7 +115,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
                 original.summary().delta().size());
         summary = original.summary().repeat(original.runs());
         for (K key : produced) {
-            budget.check();
+            budget.charge(1);
             // Upstream inputs and net consumables remain real debits in the
             // full word. Only the regional ordering may assume their supply.
             if (external.contains(key) || summary.delta(key).signum() < 0) {
@@ -141,7 +141,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
     private boolean accept(SequenceSummary<K> candidate) {
         var reserve = new LinkedHashMap<K, Long>();
         for (K key : produced) {
-            budget.check();
+            budget.charge(1);
             var gain = candidate.delta(key);
             var promised = summary.delta(key);
             if (promised.signum() > 0 && gain.compareTo(promised) < 0) return false;

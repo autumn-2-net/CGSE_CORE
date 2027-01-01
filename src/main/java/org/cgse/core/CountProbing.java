@@ -66,7 +66,7 @@ final class CountProbing implements AutoCloseable {
             // cause two full propagation passes for every isolated column.
             BigInteger maximum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = term.getKey();
                 BigInteger end = term.getValue().signum() > 0 ? upper[id] : lower[id];
                 if (end == null) {
@@ -79,7 +79,7 @@ final class CountProbing implements AutoCloseable {
             for (int id : row.terms().keySet()) degree[id]++;
         }
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             rows.add(bound(i, lower[i], true));
             if (upper[i] != null) rows.add(bound(i, upper[i], false));
             if (lower[i].equals(upper[i]) || degree[i] == 0 && i != fallback) continue;
@@ -88,7 +88,7 @@ final class CountProbing implements AutoCloseable {
         // Binary decisions come first in allocation domains. In feedback
         // regions the degree also reflects wider startup decisions.
         choices.sort(Comparator.<Integer>comparingInt(i -> {
-            budget.check();
+            budget.charge(1);
             if (i == fallback) return -1;
             return feedback || IntegerBounds.consecutive(lower[i], upper[i]) ? 0 : 1;
         }).thenComparingInt(i -> -degree[i]).thenComparingInt(i -> i));
@@ -105,7 +105,7 @@ final class CountProbing implements AutoCloseable {
         long before = budget.threadTicks();
         try {
             if (replay != null) return replayBound();
-            budget.check();
+            budget.charge(1);
             if (!initialized) {
                 if (propagating == null) propagating = new CountBounds(lower.length, base, budget, base.size());
                 if (!propagating.step()) return false;

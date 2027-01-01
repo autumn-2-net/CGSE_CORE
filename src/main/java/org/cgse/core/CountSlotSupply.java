@@ -75,19 +75,19 @@ final class CountSlotSupply implements AutoCloseable {
     // or looser than its slot upper bound cannot restrict this allocation.
     private boolean compile() {
         for (int r = 0; r < rows.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var row = rows.get(r);
             if (row.terms().isEmpty() || row.terms().values().iterator().next().signum() > 0) continue;
             if (row.upper().signum() > 0) return false;
             for (var e : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int j = e.getKey();
                 if (slot[j] >= 0 || !e.getValue().equals(ONE.negate())) return false;
                 slot[j] = r;
             }
         }
         for (int r = 0; r < rows.size(); r++) {
-            budget.check();
+            budget.charge(1);
             var row = rows.get(r);
             if (row.terms().isEmpty()) continue;
             var first = row.terms().entrySet().iterator().next();
@@ -97,7 +97,7 @@ final class CountSlotSupply implements AutoCloseable {
             boolean redundant = row.upper().compareTo(rows.get(s).upper().negate()) >= 0;
             boolean equal = true;
             for (var e : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int k = slot[e.getKey()];
                 if (k < 0 || e.getValue().signum() <= 0) return false;
                 redundant &= k == s && e.getValue().equals(ONE);
@@ -105,7 +105,7 @@ final class CountSlotSupply implements AutoCloseable {
             }
             if (redundant) continue;
             for (var e : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int j = e.getKey();
                 if (stock[j] >= 0) return false;
                 stock[j] = r;
@@ -132,12 +132,12 @@ final class CountSlotSupply implements AutoCloseable {
         Arrays.fill(rate, null);
         Arrays.fill(point, ZERO);
         for (int r = 0; r < rows.size(); r++) {
-            budget.check();
+            budget.charge(1);
             available[r] = rows.get(r).upper();
             need[r] = available[r].negate().max(ZERO);
         }
         for (int j = 0; j < slot.length; j++) {
-            budget.check();
+            budget.charge(1);
             int s = slot[j], r = stock[j];
             if (s < 0) return false;
             if (r >= 0 && rows.get(r).terms().size() > 1) options[s]++;
@@ -164,12 +164,12 @@ final class CountSlotSupply implements AutoCloseable {
         memory += bytes;
         matching = new CapturedFiringMatch<>(budget);
         for (int s = 0; s < rows.size(); s++) {
-            budget.check();
+            budget.charge(1);
             if (need[s].signum() == 0) continue;
             if (options[s] == 0) return false;
             matching.slot(need[s]);
             for (int j : rows.get(s).terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 int r = stock[j];
                 if (r >= 0 && rows.get(r).terms().size() > 1)
                     matching.edge(r, cost[j], j, limit == null ? need[s] : need[s].min(limit[j]));
@@ -183,18 +183,18 @@ final class CountSlotSupply implements AutoCloseable {
     // supplier. With two suppliers this is continuous knapsack ordering.
     private boolean settle(boolean share) {
         for (int r : suppliers) {
-            budget.check();
+            budget.charge(1);
             for (var e : rows.get(r).terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 rate[slot[e.getKey()]] = e.getValue();
             }
         }
         for (int r : suppliers) {
-            budget.check();
+            budget.charge(1);
             var edges = new ArrayList<>(rows.get(r).terms().keySet());
             var demand = ZERO;
             for (int j : edges) {
-                budget.check();
+                budget.charge(1);
                 int s = slot[j];
                 if (--options[s] == 0) {
                     take(j, need[s]);
@@ -204,7 +204,7 @@ final class CountSlotSupply implements AutoCloseable {
             if (demand.signum() > 0) {
                 var total = available[r];
                 for (int j : edges) {
-                    budget.check();
+                    budget.charge(1);
                     int s = slot[j];
                     if (options[s] > 0) take(j, portion(s).multiply(total).divide(demand));
                 }
@@ -212,7 +212,7 @@ final class CountSlotSupply implements AutoCloseable {
             if (!share) edges.sort(this::compare);
             int pivot = -1;
             for (int j : edges) {
-                budget.check();
+                budget.charge(1);
                 int s = slot[j];
                 if (options[s] == 0) continue;
                 take(j, need[s]);
@@ -230,7 +230,7 @@ final class CountSlotSupply implements AutoCloseable {
     }
 
     private int compare(int i, int j) {
-        budget.check();
+        budget.charge(1);
         int rank = rate[slot[j]].multiply(cost[i]).compareTo(rate[slot[i]].multiply(cost[j]));
         return rank != 0 ? rank : cost[j].compareTo(cost[i]);
     }
@@ -239,7 +239,7 @@ final class CountSlotSupply implements AutoCloseable {
     // integer remainder. Never move a slot already closed at this source.
     private void adjust(int r, int i, List<Integer> edges) {
         for (int j : edges) {
-            budget.check();
+            budget.charge(1);
             int a = slot[i], b = slot[j];
             if (a == b || options[b] == 0 || !rate[a].multiply(cost[j]).equals(rate[b].multiply(cost[i]))) continue;
             budget.charge(24);
@@ -267,14 +267,14 @@ final class CountSlotSupply implements AutoCloseable {
             if (a == null) return null;
             for (int i = 1; i < 2 * positions; i += 2) {
                 for (int j : rows.get(i).terms().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     a.slot[j] = i;
                 }
             }
             for (int i = 2 * positions; i < rows.size(); i++) {
                 var row = rows.get(i);
                 for (var e : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     a.stock[e.getKey()] = i;
                     a.cost[e.getKey()] = e.getValue();
                 }
@@ -292,7 +292,7 @@ final class CountSlotSupply implements AutoCloseable {
         boolean[] closed = new boolean[rows.size()];
         var order = new ArrayList<Integer>();
         for (int j = 0; j < slot.length; j++) {
-            budget.check();
+            budget.charge(1);
             int r = stock[j];
             if (r < 0 || slot[j] < 0) return false;
             if (available[r] == null) {
@@ -321,13 +321,13 @@ final class CountSlotSupply implements AutoCloseable {
         int unit = 0, other = 0, offset = 2 * positions;
         int root = order.get(order.size() - 1);
         for (int r : order) {
-            budget.check();
+            budget.charge(1);
             if (rows.get(r).terms().size() > rows.get(root).terms().size()) root = r;
         }
         for (int k = order.size() - 1; k >= 0; k--) {
             int r = root;
             while (placed[r]) {
-                budget.check();
+                budget.charge(1);
                 while (unit > 0 && head[offset + unit] < 0) unit--;
                 if (unit == 0) while (other > 0 && head[other] < 0) other--;
                 int rank = unit == 0 ? other : offset + unit;
@@ -339,11 +339,11 @@ final class CountSlotSupply implements AutoCloseable {
             order.set(k, r);
             placed[r] = true;
             for (int j : rows.get(r).terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (parent[slot[j]] >= 0) continue;
                 parent[slot[j]] = j;
                 for (int h : rows.get(slot[j]).terms().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int t = stock[h];
                     if (placed[t]) continue;
                     divisor[t] = divisor[t].gcd(cost[h]);
@@ -358,14 +358,14 @@ final class CountSlotSupply implements AutoCloseable {
             }
         }
         for (int r : order) {
-            budget.check();
+            budget.charge(1);
             closed[r] = true;
             var residual = available[r];
             boolean loose = slack.signum() > 0 && residual.signum() != 0;
             var gcd = ZERO;
             var excess = residual;
             for (int j : rows.get(r).terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 int s = slot[j];
                 total[s] = total[s].subtract(point[j]);
                 if (loose && parent[s] != j && (point[j].signum() != 0 || total[s].signum() != 0)) {
@@ -394,7 +394,7 @@ final class CountSlotSupply implements AutoCloseable {
             }
             var moves = new ArrayList<Integer>();
             for (int j : rows.get(r).terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 int k = parent[slot[j]];
                 if (k == j) continue;
                 if (k < 0 || point[j].signum() == 0 && total[slot[j]].signum() == 0) continue;
@@ -435,7 +435,7 @@ final class CountSlotSupply implements AutoCloseable {
         var target = residual;
         var span = ZERO;
         for (int j : moves) {
-            budget.check();
+            budget.charge(1);
             var count = total[slot[j]].add(point[j]);
             span = span.add(count.multiply(cost[j]));
             if (span.bitLength() > 30) return false;
@@ -467,7 +467,7 @@ final class CountSlotSupply implements AutoCloseable {
                 int limit = total[slot[j]].add(point[j]).intValue(), want = point[j].intValue();
                 int scale = cost[j].intValue();
                 for (int step = 0; ; step++) {
-                    budget.check();
+                    budget.charge(1);
                     int q = want + ((step & 1) == 0 ? step / 2 : -((step + 1) / 2));
                     if (q < 0 || q > limit || targetValue < q * scale || !reachable[at].testBit(targetValue - q * scale))
                         continue;
@@ -489,7 +489,7 @@ final class CountSlotSupply implements AutoCloseable {
         var used = ZERO;
         var free = ZERO;
         for (int i = 0; i < moves.size(); i++) {
-            budget.check();
+            budget.charge(1);
             int j = moves.get(i);
             divisor[i] = i == 0 ? cost[j] : divisor[i - 1].gcd(cost[j]);
             used = used.add(cost[j].multiply(point[j]));
@@ -511,7 +511,7 @@ final class CountSlotSupply implements AutoCloseable {
         }
         pay[0] = residual.divide(divisor[0]);
         for (int i = 0; i < moves.size(); i++) {
-            budget.check();
+            budget.charge(1);
             int j = moves.get(i);
             if (pay[i].signum() != 0) move(total, closed, j, to[j], pay[i]);
         }
@@ -527,7 +527,7 @@ final class CountSlotSupply implements AutoCloseable {
             return;
         }
         for (int t : rows.get(slot[i]).terms().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (closed[stock[t]]) continue;
             var q = point[t].min(pay);
             transfer(i, t, q);
@@ -550,7 +550,7 @@ final class CountSlotSupply implements AutoCloseable {
     private BigInteger[] initial(int positions) {
         double[] scale = new double[rows.size()], sum = new double[rows.size()], demand = new double[rows.size()];
         for (int j = 0; j < slot.length; j++) {
-            budget.check();
+            budget.charge(1);
             int s = slot[j], r = stock[j];
             if (r < 0) return null;
             var group = rows.get(s);
@@ -561,19 +561,19 @@ final class CountSlotSupply implements AutoCloseable {
         for (int sweep = 0; sweep < SWEEPS; sweep++) {
             Arrays.fill(sum, 0);
             for (int j = 0; j < slot.length; j++) {
-                budget.check();
+                budget.charge(1);
                 sum[stock[j]] += scale[slot[j]];
             }
             for (int r = 2 * positions; r < rows.size(); r++) {
-                budget.check();
+                budget.charge(1);
                 scale[r] = demand[r] / sum[r];
             }
             for (int j = 0; j < slot.length; j++) {
-                budget.check();
+                budget.charge(1);
                 sum[slot[j]] += scale[stock[j]];
             }
             for (int s = 1; s < 2 * positions; s += 2) {
-                budget.check();
+                budget.charge(1);
                 scale[s] = demand[s] / sum[s];
             }
         }
@@ -583,7 +583,7 @@ final class CountSlotSupply implements AutoCloseable {
             var left = total;
             int k = 0;
             for (int j : rows.get(s).terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 double amount = total.doubleValue() * (scale[stock[j]] / sum[s]);
                 if (!Double.isFinite(amount) || amount >= Long.MAX_VALUE) return null;
                 result[j] = ++k == rows.get(s).terms().size() ? left : left.min(valueOf(Math.round(amount)));
@@ -595,14 +595,14 @@ final class CountSlotSupply implements AutoCloseable {
 
     private boolean verify() {
         for (int j = 0; j < point.length; j++) {
-            budget.check();
+            budget.charge(1);
             if (point[j].signum() < 0 || limit != null && point[j].compareTo(limit[j]) > 0) return false;
         }
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             var sum = ZERO;
             for (var e : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 sum = sum.add(point[e.getKey()].multiply(e.getValue()));
             }
             if (sum.compareTo(row.upper()) > 0) return false;

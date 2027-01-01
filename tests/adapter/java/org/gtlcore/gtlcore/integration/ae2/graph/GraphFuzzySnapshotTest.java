@@ -101,12 +101,12 @@ final class GraphFuzzySnapshotTest {
             for (int attempt = 0; attempt < 2; attempt++) {
                 var families = publisher.current().families();
                 try {
-                    while (!families.prepare(budget::reserve)) budget.compilationCheck();
+                    while (!families.prepare(budget::reserve)) budget.compilationCharge(1);
                     check(limit == 512 && budget.reservedBytes() == 512, "cold overlay admission mismatch");
                     var found = new ArrayList<AEKey>();
                     for (var template : List.of(paper, book)) {
                         families.begin(template);
-                        while (!families.step((key, count) -> found.add(key))) budget.compilationCheck();
+                        while (!families.step((key, count) -> found.add(key))) budget.compilationCharge(1);
                     }
                     check(found.equals(List.of(paper, book)), "late discovery of a second family lost its key");
                 } catch (PlanningBudget.Exhausted failure) {
@@ -131,7 +131,7 @@ final class GraphFuzzySnapshotTest {
         int steps = 0;
         try (var scan = new GtlPatternCatalog.FuzzyScan(templates.iterator(), inventory, candidates, families, budget)) {
             while (!scan.step()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (++steps > 2 * WIDTH) throw new AssertionError("family cursor stalled");
                 if (scan.key != null) {
                     result.add(scan.key);

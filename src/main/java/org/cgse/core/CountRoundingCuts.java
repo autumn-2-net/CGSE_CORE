@@ -40,7 +40,7 @@ final class CountRoundingCuts implements CountSeparation.Generator {
     @Override public boolean step() {
         if (complete) return true;
         try {
-            budget.check();
+            budget.charge(1);
             if (index < rows.size()) {
                 var row = rows.get(index++);
                 if (!known.add(row) || row.terms().size() < 2) return false;
@@ -53,12 +53,12 @@ final class CountRoundingCuts implements CountSeparation.Generator {
             }
             if (arity == 0) {
                 selected.sort((a, b) -> {
-                    budget.check();
+                    budget.charge(1);
                     return slack.get(a).compareTo(slack.get(b));
                 });
                 slack.clear();
                 for (int i = 0; i < selected.size(); i++) for (int id : selected.get(i).terms().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     // A shared coordinate at its lower bound contributes
                     // zero after translation. At this point separate sums
                     // dominate joining two rows through that term alone.
@@ -100,7 +100,7 @@ final class CountRoundingCuts implements CountSeparation.Generator {
             // The lower indexed neighbour owns a triangle. A path may
             // have its central vertex after both ends in the input.
             while (third >= 0 && third < partner && neighbours.get(third)) {
-                budget.check();
+                budget.charge(1);
                 third = extension.nextSetBit(third + 1);
             }
             if (third < 0) {
@@ -125,7 +125,7 @@ final class CountRoundingCuts implements CountSeparation.Generator {
     private void incident(int id, BitSet result) {
         for (int column : selected.get(id).terms().keySet()) {
             for (int candidate : postings.getOrDefault(column, List.of())) {
-                budget.check();
+                budget.charge(1);
                 result.set(candidate);
             }
         }
@@ -139,13 +139,13 @@ final class CountRoundingCuts implements CountSeparation.Generator {
             var row = selected.get(id);
             bound = bound.add(row.upper());
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 sum.merge(term.getKey(), term.getValue(), BigInteger::add);
             }
         }
         BigInteger shifted = bound;
         for (var term : sum.entrySet()) {
-            budget.check();
+            budget.charge(1);
             shifted = shifted.subtract(term.getValue().multiply(lower[term.getKey()]));
         }
         Set<BigInteger> divisors = new LinkedHashSet<>(List.of(BigInteger.TWO, BigInteger.valueOf(3), BigInteger.valueOf(5), BigInteger.valueOf(7)));
@@ -158,7 +158,7 @@ final class CountRoundingCuts implements CountSeparation.Generator {
             Map<Integer, BigInteger> terms = new TreeMap<>();
             BigInteger rhs = IntegerBounds.floor(shifted, divisor);
             for (var term : sum.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger coefficient = IntegerBounds.floor(term.getValue(), divisor);
                 if (coefficient.signum() != 0) terms.put(term.getKey(), coefficient);
                 rhs = rhs.add(coefficient.multiply(lower[term.getKey()]));
@@ -173,7 +173,7 @@ final class CountRoundingCuts implements CountSeparation.Generator {
                 multipliers.add(BigInteger.ONE);
             }
             for (int i = 0; i < lower.length; i++) {
-                budget.check();
+                budget.charge(1);
                 axioms.add(new CountProof.Row(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
                 multipliers.add(BigInteger.ZERO);
             }
@@ -193,7 +193,7 @@ final class CountRoundingCuts implements CountSeparation.Generator {
     private ExactRational activity(ExactLinearProgram.Constraint row) {
         ExactRational value = ExactRational.ZERO;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             value = value.add(point[term.getKey()].multiply(ExactRational.of(term.getValue())));
         }
         return value;

@@ -136,7 +136,7 @@ final class CountBranchRows extends AbstractList<Constraint> implements RandomAc
                 // Keep the existing unit per column. It covers the header
                 // and a bounded number of port scans. A wider comparison
                 // pays for each remaining port as it resumes.
-                budget.check();
+                budget.charge(1);
                 var recipe = recipes.get(column);
                 if (!recipe.isOrdinary() || recipe.inputs().size() != recipe.outputs().size()) return true;
                 inputs = recipe.inputs().entrySet().iterator();

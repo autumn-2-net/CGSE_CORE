@@ -43,7 +43,7 @@ final class LinearMacroCompilation<K> implements AutoCloseable {
         if (phase == Phase.DONE) return true;
         // Prefix and inverse steps perform word arithmetic. The other
         // phases only visit the iterator or index one recipe's ports.
-        if (phase == Phase.PREFIX || phase == Phase.BODY) budget.check();
+        if (phase == Phase.PREFIX || phase == Phase.BODY) budget.charge(1);
         else budget.operation(PlanningBudget.Operation.SCAN, 1);
         switch (phase) {
             case INDEX -> {
@@ -210,7 +210,7 @@ final class LinearMacroCompilation<K> implements AutoCloseable {
         }
         String id = "@linear/" + bodies.size();
         while (original.containsKey(id)) {
-            budget.check();
+            budget.charge(1);
             id += "/";
         }
         var recipe = new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(input, incoming.longValueExact())),
@@ -270,7 +270,7 @@ final class LinearMacroCompilation<K> implements AutoCloseable {
                 retained[0] += bytes;
                 var children = new ArrayList<PlanStep>(firings.size());
                 for (var entry : firings.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var count = entry.getValue().multiply(BigInteger.valueOf(batch.runs()));
                     if (count.bitLength() > Long.SIZE - 1) {
                         // WideRepeat emits radix digits as ordinary long opcodes.

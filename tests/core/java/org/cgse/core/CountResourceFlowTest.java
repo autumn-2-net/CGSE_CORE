@@ -262,7 +262,7 @@ public final class CountResourceFlowTest {
         try (var fresh = new CountNetwork(rows, low, high, budget)) {
             wrongDimension(fresh);
             fresh.minimize(objective);
-            while (!fresh.step()) budget.check();
+            while (!fresh.step()) budget.charge(1);
             var v = fresh.counts();
             if (v == null || fresh.infeasible() || v.length != 2 || v[0].signum() < 0 || v[0].compareTo(ONE) > 0 ||
                     v[1].signum() < 0 || v[1].compareTo(ONE) > 0 || v[0].add(v[1]).compareTo(ONE) < 0) {

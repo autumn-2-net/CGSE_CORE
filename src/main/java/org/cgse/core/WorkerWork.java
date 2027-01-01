@@ -32,11 +32,14 @@ final class WorkerWork {
     AlgorithmTrace.Scope algorithm;
     WorkerVisit visit;
     WorkerWork priorAccount;
-    long visitStart;
+    long visitStart, resumePaid, resumeService;
+    final ManagementMetrics.Counter management = new ManagementMetrics.Counter();
+
+    long paidTicks() { return searchTicks + compilationTicks - refusedTicks; }
 
     long auxiliaryServiceTicks() { return annotations * WORK_SCALE + auxiliaryTicks; }
 
-    long turnTicks() { return searchTicks + compilationTicks - refusedTicks + auxiliaryServiceTicks(); }
+    long turnTicks() { return paidTicks() + auxiliaryServiceTicks(); }
 
     long serviceTicks() { return turnTicks() + relayTicks; }
 
@@ -65,6 +68,8 @@ final class WorkerWork {
             if (primary == null) primary = worker;
             return worker;
         }
+
+        ManagementMetrics snapshot() { return ManagementMetrics.snapshot(registered.values()); }
 
         WorkerWork peek() { return registered.get(Thread.currentThread()); }
 

@@ -75,8 +75,8 @@ public final class CapturedSupportCacheTest {
         var keys = new LinkedHashSet<Key>();
         for (int i = 1; i <= 49; i++) keys.add(new Key(i));
         var b = new PlanningBudget(0, 1, 1, 0, 4096, () -> false, () -> 0L);
-        b.check();
-        b.compilationCheck();
+        b.charge(1);
+        b.compilationCharge(1);
         check(cache.select(order, keys, b) == null && b.cacheAccessWork() > 0, "unmetered empty probe");
         cache.retain(order, keys, List.of(entry(1)), budget());
         long empty = b.cacheAccessWork();

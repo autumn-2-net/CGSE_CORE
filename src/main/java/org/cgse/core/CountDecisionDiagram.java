@@ -370,7 +370,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
 
     private boolean charge() {
         if (work > stepStart && budget.yieldRequested()) return false;
-        budget.check();
+        budget.charge(1);
         work++;
         return true;
     }

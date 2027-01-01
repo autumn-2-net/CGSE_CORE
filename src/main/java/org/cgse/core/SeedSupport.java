@@ -40,7 +40,7 @@ final class SeedSupport<K> {
         if (!blocked(initial, unlimited)) return null;
         BitSet cut = new BitSet();
         for (int i = 0; i < choices.size(); i++) {
-            budget.check();
+            budget.charge(1);
             K key = choices.get(i);
             if (!selected.get(i) && !unlimited.contains(key) && loans.get(key).compareTo(initial.getOrDefault(key, BigInteger.ZERO)) > 0)
                 cut.set(i);
@@ -130,11 +130,11 @@ final class SeedSupport<K> {
             while (!ready.isEmpty() || pending.hasNext()) {
                 Watch<K> watch = ready.isEmpty() ? new Watch<>(pending.next()) : ready.removeLast();
                 if (omitted != null && watch.recipe.inputs().containsKey(omitted)) {
-                    budget.check();
+                    budget.charge(1);
                     continue;
                 }
                 while (watch.inputs.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var input = watch.inputs.next();
                     K key = input.getKey();
                     if (!unlimited.contains(key) && initial.getOrDefault(key, BigInteger.ZERO)
@@ -144,11 +144,11 @@ final class SeedSupport<K> {
                     }
                 }
                 for (K output : watch.recipe.outputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (!grows(watch.recipe, output) || !unlimited.add(output)) continue;
                     if ((omitted == null ? target : omitted).equals(output)) return unlimited;
                     for (var wake = waiting.remove(output); wake != null; wake = wake.next) {
-                        budget.check();
+                        budget.charge(1);
                         ready.addLast(wake);
                     }
                 }
@@ -166,12 +166,12 @@ final class SeedSupport<K> {
             changed = false;
             for (var recipe : recipes) {
                 if (omitted != null && recipe.inputs().containsKey(omitted)) {
-                    budget.check();
+                    budget.charge(1);
                     continue;
                 }
                 boolean enabled = true;
                 for (var input : recipe.inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (!unlimited.contains(input.getKey()) && initial.getOrDefault(input.getKey(), BigInteger.ZERO)
                             .compareTo(BigInteger.valueOf(input.getValue())) < 0) {
                         enabled = false;
@@ -181,7 +181,7 @@ final class SeedSupport<K> {
                 // Outputs are optimistic unbounded supplies; inputs are never
                 // spent. Failure of this relaxation is a necessary condition.
                 if (enabled) for (K output : recipe.outputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (grows(recipe, output)) changed |= unlimited.add(output);
                 }
             }

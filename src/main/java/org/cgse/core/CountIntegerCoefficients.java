@@ -22,12 +22,12 @@ final class CountIntegerCoefficients {
             BigInteger[] prefix = new BigInteger[n + 1], suffix = new BigInteger[n + 1];
             prefix[0] = suffix[n] = BigInteger.ZERO;
             for (int i = 0; i < n; i++) {
-                budget.check();
+                budget.charge(1);
                 prefix[i + 1] = gcd(prefix[i], terms.get(i).getValue());
                 suffix[n - i - 1] = gcd(suffix[n - i], terms.get(n - i - 1).getValue());
             }
             for (int i = 0; i < n; i++) {
-                budget.check();
+                budget.charge(1);
                 var term = terms.get(i);
                 int id = term.getKey();
                 if (upper[id] == null) continue;
@@ -54,7 +54,7 @@ final class CountIntegerCoefficients {
                 // domain, so this transformation preserves every integer point.
                 var scaled = new ExactLinearProgram.RowBuilder();
                 for (var original : terms) {
-                    budget.check();
+                    budget.charge(1);
                     BigInteger value = original.getKey() == id ? coefficient : original.getValue().divide(gcd);
                     if (value.signum() != 0) scaled.add(original.getKey(), value);
                 }

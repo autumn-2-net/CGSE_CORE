@@ -127,7 +127,7 @@ final class CountViewDiscovery {
             else if (!direct) {
                 fixed = 0;
                 for (int i = 0; i < domains.size(); i++) {
-                    budget.check();
+                    budget.charge(1);
                     if (!view.lower()[i].equals(view.upper()[i]) &&
                             domains.lower(i).equals(domains.upper(i))) fixed++;
                 }
@@ -182,7 +182,7 @@ final class CountViewDiscovery {
     private long widest(CountModelViews.View view) {
         long largest = 0;
         for (int i = 0; i < view.lower().length; i++) {
-            budget.check();
+            budget.charge(1);
             if (view.upper()[i] == null) return Long.MAX_VALUE;
             var width = view.upper()[i].subtract(view.lower()[i]);
             if (width.signum() < 0 || width.bitLength() > 31) return Long.MAX_VALUE;

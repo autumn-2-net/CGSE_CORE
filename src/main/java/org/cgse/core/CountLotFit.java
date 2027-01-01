@@ -89,7 +89,7 @@ final class CountLotFit implements AutoCloseable {
         double scale = 0;
         var gcd = BigInteger.ZERO;
         for (var term : constraint.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             double a = term.getValue().doubleValue();
             if (!gcd.equals(BigInteger.ONE)) gcd = gcd.gcd(term.getValue());
             column[used] = term.getKey();

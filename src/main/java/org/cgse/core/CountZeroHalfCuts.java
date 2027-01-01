@@ -85,7 +85,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
 
     private boolean index(ExactLinearProgram.Constraint input) {
         if (scanning == null) {
-            budget.check();
+            budget.charge(1);
             if (input.terms().size() < 2 || known.contains(input)) return true;
             first = second = -1;
             sign = 0;
@@ -125,7 +125,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
     // even RHS. A non-tree edge with inconsistent color closes precisely a
     // fundamental cycle with odd translated RHS. Each endpoint occurs twice.
     private void forest() {
-        budget.check();
+        budget.charge(1);
         if (roots == null) roots = nodes.values().iterator();
         if (queue.isEmpty()) {
             if (!roots.hasNext()) return;
@@ -202,7 +202,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
     // A cycle capacity may cancel several terms of a demand. Visit only
     // capacities touching this residual, in order of verified discovery.
     private void beginDemand(ExactLinearProgram.Constraint row) {
-        budget.check();
+        budget.charge(1);
         if (row.terms().size() < 2) return;
         for (var term : row.terms().entrySet()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
@@ -230,7 +230,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
     }
 
     private void reduceDemand() {
-        budget.check();
+        budget.charge(1);
         int index = neighbors.nextSetBit(next);
         if (index >= 0 && sum.terms.size() > 1) {
             next = index + 1;
@@ -256,7 +256,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
         private BigInteger rhs = BigInteger.ZERO;
 
         void add(ExactLinearProgram.Constraint row) {
-            budget.check();
+            budget.charge(1);
             if (!workspace(512L + 384L * row.terms().size())) return;
             weights.put(axioms.size(), BigInteger.ONE);
             axioms.add(CountProof.row(row));
@@ -267,7 +267,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
 
         void merge() {
             while (pending.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = pending.next();
                 terms.merge(term.getKey(), term.getValue(), BigInteger::add);
                 if (neighbors != null) follow(term);
@@ -280,7 +280,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
             if (!workspace(1024L + 896L * terms.size())) return;
             var result = new LinkedHashMap<Integer, BigInteger>();
             for (var term : terms.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = term.getKey();
                 var coefficient = term.getValue();
                 // Every half-valued column occurs twice. An odd coefficient
@@ -302,7 +302,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
             int cancelled = 0, added = 0;
             BigInteger numerator = null, denominator = null;
             for (var term : capacity.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger coefficient = terms.get(term.getKey());
                 if (coefficient == null) { added++; continue; }
                 if (coefficient.signum() * term.getValue().signum() >= 0) continue;

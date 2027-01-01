@@ -42,7 +42,7 @@ public final class ReleaseSignalTest {
             }
             public Integer limited(PlanningBudget.Exhausted exhausted) {
                 callbacks++;
-                budget.check();
+                budget.charge(1);
                 return 2;
             }
             public void close() { closed++; }

@@ -92,7 +92,7 @@ public final class WorkLedgerServiceTest {
             CompletableFuture<?> wave;
             @Override public boolean advance(PlanningScheduler.Slice slice) {
                 if (wave == null) {
-                    budget.check();
+                    budget.charge(1);
                     wave = slice.fork(build ? PlanningBudget.Phase.BUILD : PlanningBudget.Phase.SOLVE,
                             List.of(() -> {
                                 debit(budget, build, 1);
@@ -103,7 +103,7 @@ public final class WorkLedgerServiceTest {
                 }
                 wave.join();
                 var resumed = slice.withBudget(next);
-                while (resumed.next()) {}
+                while (resumed.nextUncharged()) next.charge(1);
                 return true;
             }
             @Override public CompletableFuture<?> waitingFor() { return wave; }

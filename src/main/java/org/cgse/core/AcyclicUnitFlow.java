@@ -104,7 +104,7 @@ final class AcyclicUnitFlow<K> implements AutoCloseable {
     /** One recipe, vertex or arc, with no recursion or retained time mark. */
     boolean step() {
         if (phase == Phase.DONE) return true;
-        budget.check();
+        budget.charge(1);
         switch (phase) {
             case SCAN -> read();
             case BALANCE -> balance();

@@ -55,7 +55,7 @@ final class CapturedWordPrice<K> implements AutoCloseable {
                 rule = 0;
             }
             var current = rules.get(rule);
-            budget.check();
+            budget.charge(1);
             var selected = current.outputs().size() == 1 ? taken.get(current.outputs().get(0).what()) : null;
             if (selected == null || slot >= current.inputs().size()) {
                 slot = 0;
@@ -71,12 +71,12 @@ final class CapturedWordPrice<K> implements AutoCloseable {
     }
 
     private boolean index(GraphRecipe<K> r) {
-        budget.check();
+        budget.charge(1);
         if (r.outputs().size() != 1) return false;
         if (!reserve(128L + 384L * r.slots().size())) return true;
         var out = r.outputs().keySet().iterator().next();
         for (var edge : r.slots()) {
-            budget.check();
+            budget.charge(1);
             if (edge.inputSlot() >= 0 && raw.contains(edge.key())) {
                 taken.computeIfAbsent(out, k -> new HashMap<>())
                         .computeIfAbsent(edge.inputSlot(), i -> new HashSet<>()).add(edge.key());
@@ -88,7 +88,7 @@ final class CapturedWordPrice<K> implements AutoCloseable {
     private boolean relax(CapturedRecipe.Input<K> row, Set<K> keys) {
         var need = ExactRational.ZERO;
         for (var c : row.candidates()) {
-            budget.check();
+            budget.charge(1);
             if (!keys.contains(c.stack().what())) continue;
             var v = rate.getOrDefault(c.stack().what(), ExactRational.ONE);
             debit(v);
@@ -97,7 +97,7 @@ final class CapturedWordPrice<K> implements AutoCloseable {
         }
         if (need.signum() == 0) return false;
         for (var c : row.candidates()) {
-            budget.check();
+            budget.charge(1);
             K k = c.stack().what();
             if (!raw.contains(k)) continue;
             debit(need);
@@ -117,7 +117,7 @@ final class CapturedWordPrice<K> implements AutoCloseable {
     private CapturedBounds.Price<K> scale() {
         var scale = BigInteger.ONE;
         for (var key : raw) {
-            budget.check();
+            budget.charge(1);
             var v = rate.get(key);
             if (v == null) continue;
             budget.operation(PlanningBudget.Operation.RATIONAL, scale.bitLength() + v.denominator().bitLength());
@@ -126,7 +126,7 @@ final class CapturedWordPrice<K> implements AutoCloseable {
         }
         var prices = new LinkedHashMap<K, BigInteger>();
         for (var k : raw) {
-            budget.check();
+            budget.charge(1);
             var v = rate.getOrDefault(k, ExactRational.ONE);
             budget.operation(PlanningBudget.Operation.RATIONAL, scale.bitLength() + v.numerator().bitLength());
             var p = scale.divide(v.denominator()).multiply(v.numerator());

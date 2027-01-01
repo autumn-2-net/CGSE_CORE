@@ -88,7 +88,7 @@ final class CountPackingNeighborhood implements AutoCloseable {
                 if (coefficients[r].length != n) throw new IllegalArgumentException("Packing row width");
                 var terms = new TreeMap<Integer, BigInteger>();
                 for (int i = 0; i < n; i++) {
-                    budget.check();
+                    budget.charge(1);
                     if (coefficients[r][i] != 0) terms.put(i, BigInteger.valueOf(coefficients[r][i]));
                 }
                 rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(bounds[r])));

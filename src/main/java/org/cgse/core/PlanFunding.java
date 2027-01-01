@@ -58,7 +58,7 @@ final class PlanFunding<K> {
                 return null;
             }
         }
-        budget.check();
+        budget.charge(1);
         return charge(key) ? key : null;
     }
 

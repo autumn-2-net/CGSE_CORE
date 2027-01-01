@@ -71,7 +71,7 @@ final class SupplySchedule<K> implements AutoCloseable {
     private double score;
 
     private void select() {
-        budget.check();
+        budget.charge(1);
         runs = BigInteger.ZERO;
         if (cursor > activated.size()) {
             recipe = exits.get(--cursor - activated.size());
@@ -162,7 +162,7 @@ final class SupplySchedule<K> implements AutoCloseable {
                 if (open == 0 || cursor == 0 && pending.isEmpty()) return true;
                 select();
             } else if (ports.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var port = ports.next();
                 visit(port.getKey(), port.getValue());
             } else next();

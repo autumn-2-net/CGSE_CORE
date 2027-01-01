@@ -153,14 +153,14 @@ final class CountPrefix<K> implements AutoCloseable {
         try {
             Map<K, BigInteger> initial = new LinkedHashMap<>(), missing = new LinkedHashMap<>();
             for (var entry : seeds.entrySet()) {
-                budget.check(); budget.reserve(384); charge += 384;
+                budget.charge(1); budget.reserve(384); charge += 384;
                 initial.put(entry.getKey(), BigInteger.valueOf(entry.getValue()));
             }
-            budget.check();
+            budget.charge(1);
             if (!initial.containsKey(target)) { budget.reserve(384); charge += 384; }
             initial.merge(target, BigInteger.valueOf(amount), BigInteger::add);
             for (var entry : initial.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger available = force && target.equals(entry.getKey()) ? BigInteger.ZERO : PlanningInventory.exactAmount(stock, entry.getKey());
                 BigInteger gap = entry.getValue().subtract(available);
                 if (gap.signum() > 0 && !external.contains(entry.getKey())) missing.put(entry.getKey(), gap);
@@ -274,7 +274,7 @@ final class CountPrefix<K> implements AutoCloseable {
             return true;
         }
         do {
-            budget.check();
+            budget.checkpoint();
             if (advance()) return true;
             if (phase == Phase.RANK || phase == Phase.PAIR || phase == Phase.VERIFY) return false;
         } while (budget.continueTurn());
@@ -317,13 +317,13 @@ final class CountPrefix<K> implements AutoCloseable {
                 K target = candidate.target();
                 if (!summary.required().containsKey(target) &&
                         SeedStartupGuard.spendsAfterDelivery(summary, target, target, candidate.amount())) {
-                    budget.check();
+                    budget.charge(1);
                     startupNeeded = !external.contains(target) && !compiler.producers(target).isEmpty();
                 }
                 startupKeys = summary.required().keySet().iterator();
             }
             if (startupKeys.hasNext()) do {
-                budget.check();
+                budget.charge(1);
                 K key = startupKeys.next();
                 if (external.contains(key) || compiler.producers(key).isEmpty()) continue;
                 if (SeedStartupGuard.spendsAfterDelivery(summary, key, candidate.target(), candidate.amount()))
@@ -342,7 +342,7 @@ final class CountPrefix<K> implements AutoCloseable {
             if (!returned.isEmpty()) {
                 var loans = new LinkedHashMap<K, Long>();
                 for (var entry : returned.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (!needsReturnCheck(entry.getKey())) continue;
                     if (entry.getValue().bitLength() > 63) {
                         // Discard only this optional word. An interleaving
@@ -375,7 +375,7 @@ final class CountPrefix<K> implements AutoCloseable {
             if (!excluded.isEmpty()) {
                 reserve(48L * available.size());
                 var allowed = new ArrayList<GraphRecipe<K>>();
-                for (var recipe : available) { budget.check(); if (!excluded.contains(recipe.id())) allowed.add(recipe); }
+                for (var recipe : available) { budget.charge(1); if (!excluded.contains(recipe.id())) allowed.add(recipe); }
                 available = allowed;
             }
             startupGuard = new SeedStartupGuard<>(available, verification.summary(), stock, candidate.seeds(), external,
@@ -397,7 +397,7 @@ final class CountPrefix<K> implements AutoCloseable {
         var missing = new LinkedHashMap<>(candidate.missingExact());
         boolean missingLoan = false;
         for (var entry : additional.entrySet()) {
-            budget.check(); K key = entry.getKey(); seeds.merge(key, entry.getValue(), Math::max);
+            budget.charge(1); K key = entry.getKey(); seeds.merge(key, entry.getValue(), Math::max);
             BigInteger goal = BigInteger.valueOf(seeds.get(key));
             if (key.equals(candidate.target())) goal = goal.add(BigInteger.valueOf(candidate.amount()));
             BigInteger need = summary.required(key).max(goal.subtract(summary.delta(key)));
@@ -412,7 +412,7 @@ final class CountPrefix<K> implements AutoCloseable {
                 // self-loop. General feedback remains the primary solver's
                 // responsibility; this is one more ordinary source prefix.
                 for (var producer : compiler.producers(key)) {
-                    budget.check();
+                    budget.charge(1);
                     if (producer.inputs().getOrDefault(key, 0L) > 0 && gain(producer, key).signum() > 0 &&
                             !producer.batchSensitiveInputs() && !excluded.contains(producer.id()) &&
                             producer.equals(candidate.recipes().get(producer.id()))) {
@@ -438,7 +438,7 @@ final class CountPrefix<K> implements AutoCloseable {
         // The original word is an immutable suffix: its entire key set also
         // occurs in this fold, including zero net deltas.
         for (var entry : summary.delta().entrySet()) {
-            budget.check(); K key = entry.getKey();
+            budget.charge(1); K key = entry.getKey();
             if (external.contains(key) || compiler.producers(key).isEmpty()) continue;
             if (entry.getValue().compareTo(originalSummary.delta(key)) < 0) return false;
             BigInteger have = PlanningInventory.exactAmount(stock, key);
@@ -467,6 +467,7 @@ final class CountPrefix<K> implements AutoCloseable {
             }
             case REQUIREMENTS -> {
                 if (entries.hasNext()) {
+                    budget.charge(1);
                     var entry = entries.next();
                     required.put(entry.getKey(), entry.getValue());
                     if (order != null) enqueue(entry.getKey());
@@ -478,7 +479,7 @@ final class CountPrefix<K> implements AutoCloseable {
                 }
             }
             case RECIPES -> {
-                if (bindings.hasNext()) bind(bindings.next().getValue());
+                if (bindings.hasNext()) { budget.charge(1); bind(bindings.next().getValue()); }
                 if (!bindings.hasNext()) {
                     bindings = null;
                     if (order == null) {
@@ -490,7 +491,7 @@ final class CountPrefix<K> implements AutoCloseable {
                 }
             }
             case QUEUE -> {
-                if (keys.hasNext()) enqueue(keys.next());
+                if (keys.hasNext()) { budget.charge(1); enqueue(keys.next()); }
                 else { keys = null; phase = Phase.SELECT; }
             }
             case SELECT -> {
@@ -526,6 +527,7 @@ final class CountPrefix<K> implements AutoCloseable {
                             compiler.mode() == GraphMode.FULL && compiler.verificationProducerIndexAvailable();
                     entries = required.entrySet().iterator(); phase = Phase.DEFICITS;
                 } else {
+                    budget.charge(1);
                     expanding = pending.remove(); queued.remove(expanding);
                     if (!expanding.equals(original.target())) firstPartial = 0;
                     if (deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta).signum() == 0) break;
@@ -574,10 +576,11 @@ final class CountPrefix<K> implements AutoCloseable {
                     }
                 }
             }
-            case DIRECT -> { return applyDirect(); }
+            case DIRECT -> { budget.charge(1); return applyDirect(); }
             case SOURCE -> {
                 // Evaluate both counts before the funded-source early exit.
                 // A plateau must not skip its old count's useful coproducts.
+                budget.charge(1);
                 if (plateauRuns != null) {
                     BigInteger runs = plateauRuns; plateauRuns = null; beginProposal(runs);
                 } else if (allowMixed && !mixing && mayMix && (selected == null || !selected.funded) &&
@@ -634,6 +637,7 @@ final class CountPrefix<K> implements AutoCloseable {
             }
             case FUNDING -> {
                 if (fundedRuns.signum() > 0 && keys.hasNext()) {
+                    budget.charge(1);
                     K key = keys.next();
                     fundedRuns = limitFunding(key, fundedRuns, deficit(key, required.getOrDefault(key, BigInteger.ZERO), targetDelta));
                 }
@@ -643,12 +647,13 @@ final class CountPrefix<K> implements AutoCloseable {
                     if (runs.signum() > 0) beginProposal(runs);
                 }
             }
-            case SUPPORT -> inspectSupport();
-            case COMPARE -> compare();
+            case SUPPORT -> { budget.charge(1); inspectSupport(); }
+            case COMPARE -> { budget.charge(1); compare(); }
             case APPLY -> {
                 // Only a completely evaluated/compared proposal can mutate the
                 // retained suffix. No other proposal runs during partial apply.
                 if (entries.hasNext()) {
+                    budget.charge(1);
                     var entry = entries.next();
                     prefixPort(entry.getKey());
                     if (entry.getValue().signum() == 0) required.remove(entry.getKey());
@@ -676,6 +681,7 @@ final class CountPrefix<K> implements AutoCloseable {
             }
             case DEFICITS -> {
                 if (entries.hasNext()) {
+                    budget.charge(1);
                     var entry = entries.next(); BigInteger value = missing(entry.getKey(), entry.getValue());
                     if (openingBound != null) {
                         var previous = openingBound.get(entry.getKey());

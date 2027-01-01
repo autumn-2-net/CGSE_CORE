@@ -82,7 +82,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         boolean step(Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
             boolean retained = retainedSeeds.hasNext();
             if (retained) budget.cacheScan();
-            else budget.check();
+            else budget.charge(1);
             try {
                 if (retained) RecipeContract.indexKey(retainedSeeds.next());
                 else if (inputs.hasNext()) {
@@ -255,7 +255,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
             // The child charges its own ports, keys and deductions. Charge
             // the parent only when constructing or consuming a result.
             if (phase > 3) budget.relay();
-            else budget.check();
+            else budget.checkpoint();
             switch (phase) {
                 case 3 -> {
                     if (assembled == null) verification = PlanVerification.delivery(proposed, budget, forceCraft);
@@ -266,7 +266,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                 }
                 case 4 -> {
                     if (!verification.step()) return false;
-                    budget.check();
+                    budget.checkpoint();
                     if (forceCraft) {
                         production = new ForceCraftProof<>(proposed, verification, requiredSeeds, budget);
                         if (production.proved()) return checkStartup();
@@ -275,13 +275,13 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                 }
                 case 5 -> {
                     if (!production.step()) return false;
-                    budget.check();
+                    budget.checkpoint();
                     if (!production.proved()) return reject("force_craft_" + production.outcome());
                     return checkStartup();
                 }
                 case 6 -> {
                     if (!startup.step()) return false;
-                    budget.check();
+                    budget.checkpoint();
                     if (!startup.lost().isEmpty()) return reject("seed_startup");
                     return accept();
                 }

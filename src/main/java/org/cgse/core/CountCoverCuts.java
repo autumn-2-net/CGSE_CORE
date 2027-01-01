@@ -78,7 +78,7 @@ final class CountCoverCuts implements CountSeparation.Generator {
     }
 
     private boolean open(ExactLinearProgram.Constraint row) {
-        budget.check();
+        budget.charge(1);
         int size = row.terms().size();
         if (size < 2) return false;
         long bytes = 1024L + 640L * size;
@@ -91,7 +91,7 @@ final class CountCoverCuts implements CountSeparation.Generator {
         uniform = true;
         order = 0;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey(), sign = term.getValue().signum();
             if (sign == 0) continue;
             BigInteger endpoint = sign > 0 ? lower[id] : upper[id];
@@ -124,7 +124,7 @@ final class CountCoverCuts implements CountSeparation.Generator {
         List<Literal> cover = new ArrayList<>();
         BigInteger weight = BigInteger.ZERO;
         for (Literal literal : literals) {
-            budget.check();
+            budget.charge(1);
             cover.add(literal);
             weight = weight.add(literal.weight());
             if (weight.compareTo(capacity) > 0) break;
@@ -135,7 +135,7 @@ final class CountCoverCuts implements CountSeparation.Generator {
             sort(cover, Comparator.comparing(Literal::value).thenComparing(BY_WEIGHT));
             int kept = 0;
             for (Literal literal : cover) {
-                budget.check();
+                budget.charge(1);
                 BigInteger rest = weight.subtract(literal.weight());
                 if (rest.compareTo(capacity) > 0) weight = rest;
                 else cover.set(kept++, literal);
@@ -154,7 +154,7 @@ final class CountCoverCuts implements CountSeparation.Generator {
         minimum[0] = BigInteger.ZERO;
         int used = 0;
         for (Literal literal : cover) {
-            budget.check();
+            budget.charge(1);
             include(literal, BigInteger.ONE);
             if (used < rhs) {
                 minimum[used + 1] = minimum[used].add(literal.weight());
@@ -173,7 +173,7 @@ final class CountCoverCuts implements CountSeparation.Generator {
     /** The table is monotone. Keep only activities through rhs, since the
      * previous cut already proves that no feasible subset can exceed it. */
     private void lift(Literal literal) {
-        budget.check();
+        budget.charge(1);
         if (terms.containsKey(literal.id())) return;
         if (uniform) {
             // Every additional item consumes one slot in the same cover.
@@ -198,7 +198,7 @@ final class CountCoverCuts implements CountSeparation.Generator {
         // never improve the table.
         if (maximum < 0 || extra == literals.size()) return;
         for (int p = rhs; p > 0; p--) {
-            budget.check();
+            budget.charge(1);
             var candidate = minimum[Math.max(0, p - profit)].add(literal.weight());
             if (candidate.compareTo(minimum[p]) < 0) minimum[p] = candidate;
         }

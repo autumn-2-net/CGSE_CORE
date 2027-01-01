@@ -33,7 +33,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         if (n < 2 || view.rows().isEmpty()) return null;
         boolean wide = false;
         for (int i = 0; i < n; i++) {
-            budget.check();
+            budget.charge(1);
             var low = domains.lower(i); var high = domains.upper(i);
             if (low == null || high == null || low.signum() < 0 || high.bitLength() > 31 || low.compareTo(high) > 0) return null;
             wide |= high.subtract(low).compareTo(BigInteger.ONE) > 0;
@@ -67,7 +67,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
                     point = result.point.clone();
                     seed = new BigInteger[lower.length];
                     for (int i = 0; i < seed.length; i++) {
-                        budget.check();
+                        budget.charge(1);
                         if (!Double.isFinite(point[i]) || point[i] < lower[i].doubleValue() - 1e-5 ||
                                 point[i] > upper[i].doubleValue() + 1e-5) return finish("invalid_point");
                         seed[i] = BigInteger.valueOf(Math.round(point[i])).max(lower[i]).min(upper[i]);
@@ -86,7 +86,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
                 var local = repair.counts();
                 if (local != null) {
                     var restored = seed.clone();
-                    for (int i = 0; i < free.length; i++) { budget.check(); restored[free[i]] = local[i]; }
+                    for (int i = 0; i < free.length; i++) { budget.charge(1); restored[free[i]] = local[i]; }
                     if (valid(restored)) { counts = restored; return finish("verified_candidate"); }
                 }
             }
@@ -101,7 +101,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
     private boolean beginRepair() {
         if (attempt == 0) {
             for (int i = 0; i < point.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (!lower[i].equals(upper[i]) && Math.abs(point[i] - Math.rint(point[i])) > 1e-6)
                     adjustable.set(i);
             }
@@ -114,12 +114,12 @@ final class CountRelaxationNeighborhood implements CountContinuation {
             // projection after the first widening has a strictly larger
             // support, until no speculative fixing remains.
             int expanded = (int) Math.min(order.length, 2L * previous);
-            for (int j = previous; j < expanded; j++) { budget.check(); adjustable.set(order[j]); }
+            for (int j = previous; j < expanded; j++) { budget.charge(1); adjustable.set(order[j]); }
         }
         free = adjustable.stream().toArray();
         long bytes = 4096L + 256L * lower.length + 256L * rows.size();
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             long terms = row.terms().size();
             if (terms > (Long.MAX_VALUE - bytes) / 384) return false;
             bytes += 384L * terms;
@@ -129,7 +129,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         int[] map = new int[lower.length]; Arrays.fill(map, -1);
         var lo = new BigInteger[free.length]; var hi = new BigInteger[free.length];
         for (int i = 0; i < free.length; i++) {
-            budget.check(); int id = free[i]; map[id] = i;
+            budget.charge(1); int id = free[i]; map[id] = i;
             lo[i] = attempt == 0 ? BigInteger.valueOf((long) Math.floor(point[id])).max(lower[id]) : lower[id];
             hi[i] = attempt == 0 ? BigInteger.valueOf((long) Math.ceil(point[id])).min(upper[id]) : upper[id];
         }
@@ -139,7 +139,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         if (attempt > 0 && free.length == order.length) {
             int split = 0;
             for (int i = 1; i < free.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (hi[i].subtract(lo[i]).compareTo(hi[split].subtract(lo[split])) > 0) split = i;
             }
             var middle = lo[split].add(hi[split]).shiftRight(1);
@@ -156,11 +156,11 @@ final class CountRelaxationNeighborhood implements CountContinuation {
     private boolean projectRows() {
         while (projected.size() < rows.size()) {
             var row = rows.get(projected.size());
-            budget.check();
+            budget.charge(1);
             var terms = new ExactLinearProgram.RowBuilder();
             var rhs = row.upper();
             for (var term : row.terms().entrySet()) {
-                budget.check(); int id = term.getKey(); var a = term.getValue();
+                budget.charge(1); int id = term.getKey(); var a = term.getValue();
                 if (projection[id] >= 0) terms.add(projection[id], a);
                 else {
                     budget.operation(PlanningBudget.Operation.INTEGER, Math.max(rhs.bitLength(), a.bitLength() + seed[id].bitLength()));
@@ -183,17 +183,17 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         for (var row : rows) {
             boolean touched = false;
             for (int id : row.terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (adjustable.get(id)) { touched = true; break; }
             }
             if (touched) for (int id : row.terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 width[id] = Math.min(width[id], row.terms().size());
             }
         }
         var ranked = new ArrayList<Integer>();
         for (int i = 0; i < point.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (!adjustable.get(i) && !lower[i].equals(upper[i])) ranked.add(i);
         }
         ranked.sort(Comparator.<Integer>comparingInt(i -> width[i]).thenComparingDouble(i ->
@@ -205,13 +205,12 @@ final class CountRelaxationNeighborhood implements CountContinuation {
 
     private boolean valid(BigInteger[] values) {
         for (int i = 0; i < values.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (values[i].compareTo(lower[i]) < 0 || values[i].compareTo(upper[i]) > 0) return false;
         }
         for (var row : rows) {
             var total = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
                 budget.operation(PlanningBudget.Operation.INTEGER, Math.max(total.bitLength(), term.getValue().bitLength() + values[term.getKey()].bitLength()));
                 total = total.add(term.getValue().multiply(values[term.getKey()]));
             }

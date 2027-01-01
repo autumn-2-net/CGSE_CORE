@@ -54,7 +54,7 @@ final class CountViewConflicts extends CountViewFacts {
             if (lower != view.lower() || upper != view.upper()) {
                 long bytes = 0;
                 for (int i = 0; i < lower.length; i++) {
-                    budget.check();
+                    budget.charge(1);
                     if (lower[i].compareTo(view.lower()[i]) > 0) {
                         if (!premises.workspace(bytes += 448L + words(lower[i]))) return;
                         guards.add(bound(i, true, lower[i]));
@@ -67,8 +67,8 @@ final class CountViewConflicts extends CountViewFacts {
             }
             int before = facts.size(), start = cursor.next;
             for (; cursor.next < learned.size(); cursor.advance()) {
-                budget.check();
                 if (cursor.next != start && budget.yieldRequested()) break;
+                budget.charge(1);
                 var assumptions = learned.get(cursor.next).assumptions();
                 long count = (long) assumptions.size() + guards.size();
                 if (count > Integer.MAX_VALUE - 8L) continue;
@@ -106,7 +106,7 @@ final class CountViewConflicts extends CountViewFacts {
         if (view.lower().length > 1024) return false;
         long axioms = view.rows().size() + (long) view.lower().length;
         for (int i = 0; i < view.lower().length; i++) {
-            budget.check();
+            budget.charge(1);
             if (view.lower()[i].signum() < 0) return false;
             if (view.upper()[i] != null) axioms++;
         }
@@ -116,7 +116,7 @@ final class CountViewConflicts extends CountViewFacts {
     private CountConflict translate(CountConflict source, Coordinate[] lift, int variables, Visit visit, long bytes) {
         var mapped = new ArrayList<ExactLinearProgram.Constraint>();
         for (var row : source.assumptions()) {
-            budget.check();
+            budget.charge(1);
             var term = row.terms().entrySet().iterator().next();
             Coordinate coordinate = lift[term.getKey()];
             if (coordinate == null) return null;
@@ -142,8 +142,8 @@ final class CountViewConflicts extends CountViewFacts {
         int after = cursor.next;
         int imported = 0;
         for (; cursor.next < facts.size(); cursor.advance()) {
-            budget.check();
             if (cursor.next != after && budget.yieldRequested()) break;
+            budget.charge(1);
             Fact fact = facts.get(cursor.next);
             if (fact.origin == consumer) continue;
             try (var visit = new Visit(cursor)) {
@@ -184,7 +184,7 @@ final class CountViewConflicts extends CountViewFacts {
     private CountConflict canonical(List<ExactLinearProgram.Constraint> assumptions, int variables) {
         Map<Integer, ExactLinearProgram.Constraint> rows = new TreeMap<>();
         for (var input : assumptions) {
-            budget.check();
+            budget.charge(1);
             if (input.terms().size() > 1) return null;
             var row = CountReduction.normalize(input);
             if (row.terms().isEmpty()) {

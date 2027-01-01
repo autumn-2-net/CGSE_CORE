@@ -82,7 +82,7 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
     }
 
     private boolean advance() {
-        budget.check();
+        budget.charge(1);
         if (scan < counts.length) return !inspect(scan++);
         if (bit < keys.size()) return !boundary(keys.get(bit++));
         if (compile < counts.length) return !encode(compile++);
@@ -90,7 +90,7 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
         if (forward.seen.isEmpty()) {
             if (moves.isEmpty() || initial.equals(goal) || initial.bitCount() != goal.bitCount()) return true;
             for (var entry : shell.remainingGoals().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!ids.containsKey(entry.getKey()) &&
                         PlanningInventory.exactAmount(model.stock, entry.getKey()).compareTo(entry.getValue()) < 0)
                     return true;
@@ -126,18 +126,18 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
         // replaced by an exact depth cap, including the reserved tail.
         boolean first = keys.isEmpty();
         for (var it = feeds.entrySet().iterator(); it.hasNext();) {
-            budget.check();
+            budget.charge(1);
             var e = it.next();
             if (!e.getValue().equals(recipe.inputs().get(e.getKey())) || recipe.outputs().containsKey(e.getKey()))
                 it.remove();
         }
         for (var e : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (e.getValue() != 1) return false;
             register(e.getKey());
         }
         for (K key : recipe.inputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (first && !recipe.outputs().containsKey(key)) feeds.put(key, recipe.inputs().get(key));
             register(key);
         }
@@ -171,13 +171,13 @@ final class CountRendezvous<K> implements CountShellCompilation.Proposal {
         if (recipe.inputs().size() - feeds.size() != recipe.outputs().size()) return false;
         BigInteger in = BigInteger.ZERO, out = BigInteger.ZERO;
         for (var e : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (feeds.containsKey(e.getKey())) continue;
             if (e.getValue() != 1) return false;
             in = in.setBit(ids.get(e.getKey()));
         }
         for (K key : recipe.outputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             out = out.setBit(ids.get(key));
         }
         if (!in.equals(out)) moves.add(new Move(id, in, out, in.or(out), in.xor(out)));

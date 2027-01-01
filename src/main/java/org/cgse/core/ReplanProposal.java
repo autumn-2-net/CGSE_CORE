@@ -154,7 +154,7 @@ final class ReplanProposal<K> implements AutoCloseable {
             if (entry.getValue().signum() <= 0) return false;
             return lookup(entry.getKey(), entry.getValue());
         }
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         releaseTraversal();
         if (word == null) word = FrozenPlanSteps.owned(dag);
         if (!renamed.isEmpty()) rewrite = rename(word, renamed, budget);
@@ -189,7 +189,7 @@ final class ReplanProposal<K> implements AutoCloseable {
     }
 
     private void accept(GraphRecipe<K> current) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (word == null) dag.add(PlanStep.batch(current.id(), runs));
         else if (!current.id().equals(expected.id())) renamed.put(expected.id(), current.id());
         bindings.put(current.id(), current);

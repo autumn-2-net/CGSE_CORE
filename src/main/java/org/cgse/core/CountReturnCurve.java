@@ -48,7 +48,7 @@ final class CountReturnCurve<K> implements AutoCloseable {
         Group(BalancedFlow.Material<K> row, PlanningBudget budget) {
             this.row = row;
             pending = new PriorityQueue<>((a, b) -> {
-                budget.check();
+                budget.charge(1);
                 int cmp = a.need.compareTo(b.need);
                 return cmp != 0 ? cmp : Integer.compare(a.column, b.column);
             });

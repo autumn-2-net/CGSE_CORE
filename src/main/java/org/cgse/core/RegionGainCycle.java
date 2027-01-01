@@ -195,7 +195,7 @@ final class RegionGainCycle<K> {
                 // Retain exactly the original firing counts, including the
                 // last incomplete wave before the residual transfer pass.
                 if (remainder.signum() > 0) {
-                    budget.check();
+                    budget.charge(1);
                     rest.add(PlanStep.batch(id, runs.multiply(remainder)));
                 }
             } else rest.add(PlanStep.batch(id, runs));

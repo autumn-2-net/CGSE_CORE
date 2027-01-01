@@ -48,7 +48,7 @@ final class CountHittingSet implements AutoCloseable {
         int end = 0;
         long words = 0;
         for (var bits : input) {
-            budget.check();
+            budget.charge(1);
             if (bits.length() > width) throw new IllegalArgumentException("Hitting-set element outside domain");
             end = Math.max(end, bits.length());
             words += (bits.length() + 63L) / 64;
@@ -367,7 +367,7 @@ final class CountHittingSet implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

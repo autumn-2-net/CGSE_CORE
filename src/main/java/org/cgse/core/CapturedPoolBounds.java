@@ -105,7 +105,7 @@ final class CapturedPoolBounds<K> implements AutoCloseable {
     boolean step() {
         try {
             for (int i = 0; i < 32 && phase != Phase.DONE; i++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 switch (phase) {
                     case INDEX -> index();
                     case PRICES -> price();

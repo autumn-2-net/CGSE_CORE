@@ -265,7 +265,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             for (var row : conflict.assumptions()) {
                 Map<Integer, BigInteger> terms = new LinkedHashMap<>();
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     terms.put(positions.get(from.recipes.get(term.getKey()).id()), term.getValue());
                 }
                 assumptions.add(new ExactLinearProgram.Constraint(terms, row.upper()));
@@ -361,7 +361,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             if (row.terms().values().stream().anyMatch(v -> v.signum() < 0)) continue;
             BigInteger coefficient = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 coefficient = coefficient.add(term.getValue().multiply(block.getOrDefault(model.recipes.get(term.getKey()).id(), BigInteger.ZERO)));
             }
             if (coefficient.signum() <= 0) continue;
@@ -370,7 +370,7 @@ final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             // monotone execution prefix without upper bounds on its suffix.
             BigInteger minimum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 minimum = minimum.add(term.getValue().multiply(lower[term.getKey()]));
             }
             BigInteger permitted = row.upper().subtract(minimum).divide(coefficient).max(BigInteger.ZERO);

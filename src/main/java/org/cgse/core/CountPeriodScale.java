@@ -100,6 +100,7 @@ final class CountPeriodScale<K> implements AutoCloseable {
         if (measuring) {
             if (shares.equals(ONE)) return true;
             if (cursor < rows.size()) {
+                budget.charge(1);
                 var m = rows.get(cursor++);
                 if (original != null && m.purchase >= 0) {
                     var credit = original.fixedCredit(m.purchase);
@@ -111,6 +112,7 @@ final class CountPeriodScale<K> implements AutoCloseable {
             }
             // If all physical bindings already admit the entire repetition
             // factor, the fixed-count scheduler can try that period directly.
+            budget.charge(1);
             var maxBlock = shares.shiftRight(1);
             if (original == null) {
                 BigInteger n;
@@ -139,6 +141,7 @@ final class CountPeriodScale<K> implements AutoCloseable {
             return beginBlock(maxZ);
         }
         if (cursor < rows.size()) {
+            budget.charge(1);
             var m = rows.get(cursor);
             if (terms == null) {
                 var b = cursor == 0 ? target.negate() : available(m);

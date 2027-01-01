@@ -52,7 +52,7 @@ final class CountPivotBlocks {
                     equalities.set(pivot[column]);
                     terms = rows.get(pivot[column]).terms().keySet().iterator();
                 }
-                budget.check();
+                budget.charge(1);
                 int to = terms.next();
                 if (to != column && pivot[to] >= 0) {
                     link(edges, column, to);
@@ -74,7 +74,7 @@ final class CountPivotBlocks {
                 } else {
                     int v = stack[depth - 1];
                     var adjacent = edges.get(v);
-                    budget.check();
+                    budget.charge(1);
                     if (position[v] < adjacent.size()) {
                         int k = adjacent.get(position[v]++);
                         if (!seen.get(k)) { seen.set(k); stack[depth++] = k; }
@@ -91,12 +91,12 @@ final class CountPivotBlocks {
         // for component sizes and then offsets, in discovery order.
         while (member >= 0 || depth != 0 || count != 0) {
             if (member >= 0) {
-                budget.check();
+                budget.charge(1);
                 int k = reverse.get(member).get(next++);
                 if (seen.get(k)) { seen.clear(k); stack[depth++] = k; }
                 if (next == reverse.get(member).size()) member = -1;
             } else if (depth != 0) {
-                budget.check();
+                budget.charge(1);
                 member = stack[--depth];
                 label[member] = groups;
                 position[groups - 1]++;

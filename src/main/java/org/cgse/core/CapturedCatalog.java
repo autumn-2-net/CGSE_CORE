@@ -787,7 +787,6 @@ public final class CapturedCatalog<K> {
             }
             // An immutable index hit skips construction. The calls to
             // discover below still charge the new request's actual roots.
-            if (!sharedProducers) budget.compilationCheck();
             if (entry == entries.size()) {
                 if (!sharedProducers) {
                     var saved = retainProducers(producers, producerMemory, producerReferences, budget);
@@ -825,6 +824,7 @@ public final class CapturedCatalog<K> {
                 } else cursor = Cursor.DISCOVER;
                 return;
             }
+            if (!sharedProducers) budget.compilationCharge(1);
             var recipe = entries.get(entry).recipe();
             if (recipe.size() == 0) {
                 nextIndexEntry();
@@ -958,7 +958,7 @@ public final class CapturedCatalog<K> {
         }
 
         private void discover(K key) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (discovered.contains(key)) return;
             reserve(112);
             discovered.add(key);
@@ -974,16 +974,18 @@ public final class CapturedCatalog<K> {
                 if (expanding.discoverEdges()) expanding = null;
                 return;
             }
-            budget.compilationCheck();
             if (!pendingDomains.isEmpty()) {
+                budget.checkpoint();
                 expanding = pendingDomains.removeFirst();
             } else if (provider < providers.size()) {
+                budget.compilationCharge(1);
                 int index = providers.get(provider++);
                 if (!active.containsKey(index)) {
                     var state = activate(index);
                     pendingDomains.addLast(state);
                 }
             } else if (!pendingKeys.isEmpty()) {
+                budget.compilationCharge(1);
                 providers = producers.getOrDefault(pendingKeys.removeFirst(), List.of());
                 provider = 0;
             } else {
@@ -1011,15 +1013,15 @@ public final class CapturedCatalog<K> {
                 // Keep the original bitmap word + insertion accounting. The
                 // transition into discovery itself was paid on first entry.
                 while (bits != null && words > 0) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     words--;
                     if (budget.yieldRequested()) return;
                 }
                 while (next.hasNext()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var state = next.next();
                     if (bits != null) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         bits.set(state.index);
                     } else {
                         budget.compilationCharge(32 - Integer.numberOfLeadingZeros(sourceOrder.size() + 1));
@@ -1670,7 +1672,7 @@ public final class CapturedCatalog<K> {
                 budget.attribute(plan, Source.FORWARD.id);
                 var variants = reachable.variants();
                 for (var variant : variants) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var state = active.get(variant.entry());
                     if (state == null) { retireSource(); return null; }
                     if (!state.singleton()) {
@@ -1753,7 +1755,7 @@ public final class CapturedCatalog<K> {
             }
 
             private void supportKey(K key) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (producers.containsKey(key) && discovered.add(key)) pendingKeys.addLast(key);
             }
 
@@ -1810,7 +1812,7 @@ public final class CapturedCatalog<K> {
                     return;
                 }
                 if (provider < providers.size()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var state = active.get(providers.get(provider++));
                     if (state == null || state.supported) return;
                     state.supported = true;
@@ -1825,7 +1827,7 @@ public final class CapturedCatalog<K> {
                     return;
                 }
                 if (!pendingKeys.isEmpty()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     providers = producers.get(pendingKeys.removeFirst());
                     provider = 0;
                     return;
@@ -1863,7 +1865,7 @@ public final class CapturedCatalog<K> {
                 boolean accepted = false;
                 try {
                     for (var item : plan.missingExact().entrySet()) {
-                        budget.compilationCheck();
+                        budget.charge(1);
                         K key = item.getKey();
                         if (external.contains(key) || key.equals(target) && !plan.targetAdvanceVerified()) return null;
                         var need = plan.initialExact().getOrDefault(key, BigInteger.ZERO);
@@ -1900,7 +1902,7 @@ public final class CapturedCatalog<K> {
 
             private void checkSupport() {
                 var word = supportChecks.current();
-                if (!supportChecks.primary()) budget.compilationCheck();
+                budget.checkpoint();
                 boolean done = supportChecks.advance(word.status().executable() ? word : checkedBill(word));
                 var checked = supportChecks.result();
                 // Original stock has been reconciled for this prefix.
@@ -2070,7 +2072,7 @@ public final class CapturedCatalog<K> {
 
                 TaskState step() {
                     if (invoice != null) {
-                        budget.check();
+                        budget.charge(1);
                         var entry = invoice.next();
                         var cost = priceFloor.debit(entry.getKey(), entry.getValue());
                         if (cost == null || cost.compareTo(due) > 0) invoice = null;
@@ -2085,7 +2087,7 @@ public final class CapturedCatalog<K> {
                     }
                     if (required != null) {
                         if (required.hasNext()) {
-                            budget.check();
+                            budget.charge(1);
                             var entry = required.next();
                             if (!entry.getValue().equals(verified.seeds().get(entry.getKey()))) {
                                 required = null;
@@ -2177,10 +2179,11 @@ public final class CapturedCatalog<K> {
         }
 
         private void freeze() {
-            budget.compilationCheck();
+            budget.checkpoint();
             if (indexing == null) {
                 if (flattenSources == null) flattenSources = sourceOrder.iterator();
                 if (flattenSources.hasNext()) {
+                    budget.compilationCharge(1);
                     var recipe = active.get(flattenSources.next()).fixed;
                     if (recipe != null) concrete.add(recipe);
                 } else {
@@ -2729,7 +2732,7 @@ public final class CapturedCatalog<K> {
                     if (fixed == null) {
                         var entry = entries.get(index);
                         if (binding == null) {
-                            budget.compilationCheck();
+                            budget.compilationCharge(1);
                             binding = domain.new FixedBinding(entry.id() + "#0", entry.binding());
                             if (!budget.continueTurn()) return false;
                         }
@@ -2755,8 +2758,8 @@ public final class CapturedCatalog<K> {
                     domain.useSingleton();
                     return true;
                 }
-                budget.compilationCheck();
                 if (slot == source.inputs().size()) return true;
+                budget.compilationCharge(1);
                 var row = source.inputs().get(slot).candidates();
                 if (option == row.size()) {
                     feedChoices |= possibleFeed;

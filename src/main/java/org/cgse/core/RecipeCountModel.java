@@ -186,7 +186,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                     }
                     var recipe = recipes.get(position);
                     if (ports == null) {
-                        budget.check();
+                        budget.charge(1);
                         if (phase == 1) entries += recipe.inputs().size() + (long) recipe.outputs().size();
                         ports = recipe.inputs().keySet().iterator();
                     }
@@ -215,7 +215,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                         continue;
                     }
                     K key = keys.get(position);
-                    budget.check();
+                    budget.charge(1);
                     if (phase == 2) {
                         if (!finiteInputs && !produced.get(position)) supplied.add(key);
                         boolean active = !supplied.contains(key) && (consumed.get(position)
@@ -241,7 +241,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         }
 
         private boolean index(K key, BitSet seen) {
-            budget.check();
+            budget.charge(1);
             Integer index = ids.get(key);
             if (index == null) {
                 // Ordered id, physical key, optional boundary set and index bits.
@@ -254,7 +254,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         }
 
         private boolean add(GraphRecipe<K> recipe, K key) {
-            budget.check();
+            budget.charge(1);
             var row = rows.get(ids.get(key));
             if (row == null) return true;
             BigInteger value = coefficient(recipe, key);
@@ -365,7 +365,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             if (bytes == 0 && !allocate(BASE_WORKSPACE)) return done = true;
             if (seeds != null) {
                 while (seeds.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var seed = seeds.next();
                     goals.put(seed.getKey(), BigInteger.valueOf(seed.getValue()));
                     if (budget.yieldRequested()) return false;
@@ -383,7 +383,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             while (ports != null || input.hasNext()) {
                 if (ports == null) {
                     var recipe = input.next();
-                    budget.check();
+                    budget.charge(1);
                     if (boundary != null && boundary.fixed(column++) != null) {
                         if (budget.yieldRequested()) return false;
                         continue;
@@ -478,7 +478,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                 if (budget.yieldRequested()) return false;
             }
             while (column < recipes.size()) {
-                budget.check();
+                budget.charge(1);
                 var recipe = recipes.get(column);
                 if (!gainPending) {
                     long output = recipe.executionOutputs().getOrDefault(target, 0L);
@@ -585,13 +585,13 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                         // The goal transfer above is part of this row's
                         // overlay. A removed row is still inspected once.
                         if (goals.containsKey(key)) budget.wordOperations(1, 1);
-                        else budget.check();
+                        else budget.charge(1);
                         if (!supply.contains(key)) {
                             result.rowKeys.add(key);
                             result.constraints.add(constraints.get(row));
                         }
                     } else {
-                        budget.check();
+                        budget.charge(1);
                         result.constraints.add(constraints.get(row));
                     }
                     row++;

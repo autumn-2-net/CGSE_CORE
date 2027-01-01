@@ -673,7 +673,7 @@ final class CountPackingSection implements AutoCloseable {
         }
     }
 
-    private void check() {
+    private void checkRow() {
         long rem = bound[row];
         for (int u = 0; u < cells; u++) rem -= maskSum[u * MASKS + beam[pos][u]];
         if (rem < 0) {
@@ -800,7 +800,7 @@ final class CountPackingSection implements AutoCloseable {
                 case SELECT -> select();
                 case COPY -> copy();
                 case ROW -> row();
-                case CHECK -> check();
+                case CHECK -> checkRow();
                 case POINT -> point();
                 case BALANCE -> balance();
                 case MOVE -> move();

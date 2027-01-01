@@ -165,7 +165,7 @@ final class CapturedPairTree<K> {
             nodes.add(slot);
             int i = g.offset;
             for (var entry : g.prices.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var key = entry.getKey();
                 var price = entry.getValue();
                 var stock = stocks.get(key);
@@ -193,7 +193,7 @@ final class CapturedPairTree<K> {
         }
         if (byEnds.size() != groups.size() - 1 || !orient()) return null;
         for (var e : stocks.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var s = e.getValue();
             var qr = available.get(e.getKey()).divideAndRemainder(s.grain);
             s.amount = qr[0];
@@ -208,7 +208,7 @@ final class CapturedPairTree<K> {
         if (!balance(false) && !replenish()) return null;
         var point = new BigInteger[edges];
         for (var s : stocks.values()) {
-            budget.check();
+            budget.charge(1);
             if (s.link == null) point[s.i] = s.amount;
             else {
                 var link = s.link;
@@ -227,7 +227,7 @@ final class CapturedPairTree<K> {
         for (int i = 0; i < order.size(); i++) {
             var slot = order.get(i);
             for (var link : slot.links) {
-                budget.check();
+                budget.charge(1);
                 if (slot.parent == link) continue;
                 var next = link.other(slot);
                 if (next.parent != null || next == root) return false;
@@ -245,7 +245,7 @@ final class CapturedPairTree<K> {
         // cheapest purchase then certifies the whole component. With mixed
         // units we only distinguish zero from a positive shortage.
         for (var s : stocks.values()) {
-            budget.check();
+            budget.charge(1);
             if (s.price.compareTo(s.grain) < 0) s.buy();
         }
         return balance(true) && (!commonUnit || certified());
@@ -263,11 +263,11 @@ final class CapturedPairTree<K> {
             slot.need = groups.get(i).need;
         }
         for (var s : exclusive) {
-            budget.check();
+            budget.charge(1);
             nodes.get(s.first).accept(s.amount);
         }
         for (int i = order.size() - 1; i > 0; i--) {
-            budget.check();
+            budget.charge(1);
             var node = order.get(i);
             var link = node.parent;
             if (extend && node.blocked == 0) {
@@ -281,7 +281,7 @@ final class CapturedPairTree<K> {
                 if (missing.signum() > 0) {
                     int m = missing.min(BigInteger.valueOf(link.shared.size() + 1)).intValue();
                     for (var s : link.shared) {
-                        budget.check();
+                        budget.charge(1);
                         if (s.bought || commonUnit && !s.price.equals(cheapest)) continue;
                         s.buy();
                         if (--m == 0) break;
@@ -303,7 +303,7 @@ final class CapturedPairTree<K> {
     // linear terms cancel because every slot total is fixed.
     private boolean certified() {
         for (var s : stocks.values()) {
-            budget.check();
+            budget.charge(1);
             boolean buy = s.bought;
             var low = buy ? s.price : ZERO;
             var high = buy ? s.grain : s.price;
@@ -316,7 +316,7 @@ final class CapturedPairTree<K> {
         }
 
         for (int i = order.size() - 1; i > 0; i--) {
-            budget.check();
+            budget.charge(1);
             var child = order.get(i);
             var link = child.parent;
             var den = child == link.left ? link.dy : link.dx;
@@ -330,14 +330,14 @@ final class CapturedPairTree<K> {
 
     private boolean repair() {
         for (int i = 1; i < order.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var child = order.get(i);
             var link = child.parent;
             var parent = link.other(child);
             link.send(parent, parent.excluding(child == link.left ? link.fromLeft : link.fromRight));
         }
         for (var s : stocks.values()) {
-            budget.check();
+            budget.charge(1);
             if (s.bought || commonUnit && !s.price.equals(cheapest)) continue;
             if (s.link == null) {
                 var node = nodes.get(s.first);

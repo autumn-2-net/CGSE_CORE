@@ -26,8 +26,8 @@ public final class VerifiedRequestReuseTest {
     private static PlanningBudget spent() {
         var b = new PlanningBudget(0, 1, 1, 0, 1, () -> false, System::nanoTime);
         b.enableMetrics();
-        b.check();
-        b.compilationCheck();
+        b.charge(1);
+        b.compilationCharge(1);
         return b;
     }
 

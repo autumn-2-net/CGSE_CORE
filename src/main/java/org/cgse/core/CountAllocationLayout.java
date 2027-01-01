@@ -252,7 +252,7 @@ final class CountAllocationLayout {
     }
 
     void prepareCheck() {
-        budget.check();
+        budget.charge(1);
     }
     private void integer(BigInteger... values) {
         int bits = 1; for (var value : values) bits = Math.max(bits, value.bitLength());

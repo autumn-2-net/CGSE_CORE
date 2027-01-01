@@ -33,14 +33,14 @@ final class StateRestorationCycle<K> implements AutoCloseable {
         try {
             long bytes = 256;
             for (var pool : owned.values()) {
-                budget.check();
+                budget.charge(1);
                 bytes = Math.addExact(bytes, 96L + 128L * pool.size());
             }
             if (!cycle.reserve(bytes)) { cycle.close(); return null; }
             for (var pool : owned.entrySet()) {
                 var entities = new ArrayList<Entity<K>>();
                 for (var entity : pool.getValue().entrySet()) {
-                    budget.check(); entities.add(new Entity<>(entity.getKey(), entity.getValue()));
+                    budget.charge(1); entities.add(new Entity<>(entity.getKey(), entity.getValue()));
                 }
                 cycle.pools.add(new Pool<>(pool.getKey(), List.copyOf(entities)));
             }
@@ -67,7 +67,7 @@ final class StateRestorationCycle<K> implements AutoCloseable {
         BigInteger count = BigInteger.valueOf(repetitions);
         exactFirings = exactFirings.add(BigInteger.valueOf(runs).multiply(count));
         for (var value : needed.entrySet()) {
-            budget.check(); if (!key(value.getKey())) return false;
+            budget.charge(1); if (!key(value.getKey())) return false;
             BigInteger need = value.getValue();
             if (repetitions > 1) {
                 BigInteger loss = spent.getOrDefault(value.getKey(), BigInteger.ZERO)
@@ -77,11 +77,11 @@ final class StateRestorationCycle<K> implements AutoCloseable {
             required.put(value.getKey(), required.get(value.getKey()).max(need.subtract(delta.get(value.getKey()))));
         }
         for (var value : spent.entrySet()) {
-            budget.check(); if (!key(value.getKey())) return false;
+            budget.charge(1); if (!key(value.getKey())) return false;
             delta.put(value.getKey(), delta.get(value.getKey()).subtract(value.getValue().multiply(count)));
         }
         for (var value : produced.entrySet()) {
-            budget.check(); if (!key(value.getKey())) return false;
+            budget.charge(1); if (!key(value.getKey())) return false;
             delta.put(value.getKey(), delta.get(value.getKey()).add(value.getValue().multiply(count)));
         }
         return true;
@@ -91,12 +91,12 @@ final class StateRestorationCycle<K> implements AutoCloseable {
         if (word.isEmpty() || !anchor.equals(transition) || owned.size() != pools.size()) return false;
         var rows = owned.entrySet().iterator();
         for (var expected : pools) {
-            budget.check();
+            budget.charge(1);
             var actual = rows.next();
             if (!expected.family().equals(actual.getKey()) || expected.entities().size() != actual.getValue().size()) return false;
             var entities = actual.getValue().entrySet().iterator();
             for (var wanted : expected.entities()) {
-                budget.check(); var got = entities.next();
+                budget.charge(1); var got = entities.next();
                 if (!wanted.key().equals(got.getKey()) || !wanted.count().equals(got.getValue())) return false;
             }
         }
@@ -113,13 +113,13 @@ final class StateRestorationCycle<K> implements AutoCloseable {
         BigInteger count = BigInteger.valueOf(copies);
         exactFirings = exactFirings.add(nested.exactFirings.multiply(count));
         for (var value : nested.required.entrySet()) {
-            budget.check(); if (!key(value.getKey())) return false;
+            budget.charge(1); if (!key(value.getKey())) return false;
             BigInteger need = value.getValue(), change = nested.delta.get(value.getKey());
             if (change.signum() < 0) need = need.subtract(change.multiply(count.subtract(BigInteger.ONE)));
             required.put(value.getKey(), required.get(value.getKey()).max(need.subtract(delta.get(value.getKey()))));
         }
         for (var value : nested.delta.entrySet()) {
-            budget.check(); if (!key(value.getKey())) return false;
+            budget.charge(1); if (!key(value.getKey())) return false;
             delta.put(value.getKey(), delta.get(value.getKey()).add(value.getValue().multiply(count)));
         }
         return true;
@@ -133,7 +133,7 @@ final class StateRestorationCycle<K> implements AutoCloseable {
     long copiesOfWord(long copies, Map<K, BigInteger> free, Set<K> external) {
         if (word.isEmpty()) return 0;
         for (var value : required.entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = value.getKey();
             if (external.contains(key)) continue;
             BigInteger available = free.getOrDefault(key, BigInteger.ZERO);
@@ -148,7 +148,7 @@ final class StateRestorationCycle<K> implements AutoCloseable {
     void apply(long copies, Map<K, BigInteger> free) {
         BigInteger count = BigInteger.valueOf(copies);
         for (var value : delta.entrySet()) {
-            budget.check();
+            budget.charge(1);
             free.put(value.getKey(), free.getOrDefault(value.getKey(), BigInteger.ZERO).add(value.getValue().multiply(count)).max(BigInteger.ZERO));
         }
     }

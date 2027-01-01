@@ -53,7 +53,7 @@ final class CountNeighborhood implements AutoCloseable {
             failureRegion.clear(lower.length, Math.max(lower.length, failureRegion.length()));
             // New seed suppliers first, then decreasing/increasing used sources.
             for (int pass = 0; pass < 2; pass++) for (int i = failureRegion.nextSetBit(0); i >= 0; i = failureRegion.nextSetBit(i + 1)) {
-                budget.check();
+                budget.charge(1);
                 if (!point[i].integral()) throw new IllegalArgumentException("Nonintegral failed schedule");
                 BigInteger value = point[i].numerator();
                 if ((value.signum() == 0) != (pass == 0)) continue;
@@ -137,7 +137,7 @@ final class CountNeighborhood implements AutoCloseable {
 
         boolean step() {
             do {
-                budget.check();
+                budget.charge(1);
                 if (row < rows.size()) {
                     var ids = rows.get(row).terms().keySet();
                     if (terms == null) terms = ids.iterator();
@@ -194,7 +194,7 @@ final class CountNeighborhood implements AutoCloseable {
                 ranking = null;
                 initializePortfolio();
             }
-            budget.check();
+            budget.checkpoint();
             if (failureRegion != null) return repairFailure();
             var ticket = portfolio.select();
             if (ticket == null) return finish("neighborhoods_unresolved");
@@ -220,7 +220,7 @@ final class CountNeighborhood implements AutoCloseable {
             BigInteger[] low = lower.clone(), high = upper.clone();
             BitSet fixed = new BitSet(low.length);
             for (int i = 0; i < low.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (point[i].numerator().compareTo(low[i]) < 0 || high[i] != null && point[i].numerator().compareTo(high[i]) > 0)
                     return finish("point_outside_domain");
                 if (!failureRegion.get(i)) {
@@ -259,7 +259,7 @@ final class CountNeighborhood implements AutoCloseable {
             BigInteger[] low = lower.clone(), high = upper.clone();
             Set<Integer> free = new HashSet<>(release.subList(0, Math.min(release.size(), attempt * 8)));
             for (int i = 0; i < low.length; i++) {
-                budget.check();
+                budget.charge(1);
                 BigInteger l = point[i].floor(), h = point[i].ceil();
                 if (point[i].integral() && free.contains(i)) {
                     boolean canUp = upper[i] == null || h.compareTo(upper[i]) < 0;
@@ -314,7 +314,7 @@ final class CountNeighborhood implements AutoCloseable {
             int size = Math.min(relax.size(), relaxedAttempt == 0 ? 8 : 32);
             for (int i = 0; i < size; i++) free.set(relax.get(i));
             for (int i = 0; i < low.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (free.get(i)) continue;
                 low[i] = lower[i].max(point[i].floor());
                 high[i] = upper[i] == null ? point[i].ceil() : upper[i].min(point[i].ceil());
@@ -340,7 +340,7 @@ final class CountNeighborhood implements AutoCloseable {
             BigInteger[] low = lower.clone(), high = upper.clone();
             Set<Integer> free = new HashSet<>(release.subList(0, Math.min(8, release.size())));
             for (int i = 0; i < low.length; i++) {
-                budget.check();
+                budget.charge(1);
                 // Open-ended counts get a local, explicitly speculative domain.
                 if (high[i] == null) high[i] = low[i].max(incumbent[i]).add(BigInteger.valueOf(32));
                 boolean fix = switch (FIXINGS[incumbentAttempt]) {
@@ -363,7 +363,7 @@ final class CountNeighborhood implements AutoCloseable {
                 return;
             }
             for (int i = 0; i < low.length; i++) {
-                budget.check();
+                budget.charge(1);
                 var c = operationCosts[i];
                 if (c.signum() == 0 || low[i].equals(high[i])) continue;
                 if (c.abs().compareTo(slack) > 0) {

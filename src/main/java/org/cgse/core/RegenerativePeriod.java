@@ -265,7 +265,7 @@ final class RegenerativePeriod<K> implements AutoCloseable {
             return true;
         }
         for (int i = 0; i < 32; i++) {
-            budget.check();
+            budget.charge(1);
             switch (pass) {
                 case ORDER -> { if (!visit()) return true; }
                 case PRICE -> { if (!price()) return true; }

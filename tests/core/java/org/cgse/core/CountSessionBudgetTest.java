@@ -55,14 +55,14 @@ public final class CountSessionBudgetTest {
         var receipt = evidence(model, conflict(model));
         var cache = new CountSessions();
         var full = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
-        full.reserve(1); full.check();
+        full.reserve(1); full.charge(1);
         cache.remember(model, receipt, full);
         check(cache.cacheMetrics().entries() == 1, "Full search accounts prevented independent retention");
         check(full.searchWork() == 1 && full.compilationWork() == 0 && full.reservedBytes() == 1 && full.peakBytes() == 1,
                 "Retention charged exhausted request accounts");
         full.release(1);
         var depleted = new PlanningBudget(0, 1, 1, 0, 1L << 20, () -> false, System::nanoTime);
-        depleted.check();
+        depleted.charge(1);
         verified(model, CountReceiptChecks.replay(cache, model, depleted));
         check(depleted.searchWork() == 1 && depleted.compilationWork() == 0 && depleted.failureDetail().isEmpty() &&
                 depleted.cachePreparationWork() == 0 && depleted.cacheAccessWork() > 0 && depleted.reservedBytes() == 0,

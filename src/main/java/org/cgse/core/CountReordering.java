@@ -88,7 +88,7 @@ final class CountReordering<K> implements AutoCloseable {
         if (bounds != null) {
             if (!bounds.step()) return false;
             while (checked < bounds.size()) {
-                budget.check();
+                budget.charge(1);
                 K key = bounds.key(checked);
                 if (original.missingExact().containsKey(key) && (bounds.usedUp(checked) ||
                         !returned.contains(key) && !goals.containsKey(key) && !external.contains(key) &&
@@ -110,7 +110,7 @@ final class CountReordering<K> implements AutoCloseable {
             return false;
         }
         do {
-            budget.check();
+            budget.charge(1);
             if (!prepared) {
                 if (inputs.hasNext()) {
                     if (!fund(inputs.next())) return true;

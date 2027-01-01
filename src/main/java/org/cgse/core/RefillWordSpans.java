@@ -28,7 +28,7 @@ final class RefillWordSpans implements AutoCloseable {
         if (phase == Phase.DONE) return true;
         if (!allocated) { reserve(384); allocated = true; }
         do {
-            budget.check();
+            budget.charge(1);
             switch (phase) {
                 case FIND -> {
                     if (scan == reverse.size()) {

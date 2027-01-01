@@ -169,7 +169,7 @@ final class CountLotExchange<K> implements AutoCloseable {
 
     boolean step() {
         for (int i = 0; i < 32 && phase != Phase.DONE; i++) {
-            budget.check();
+            budget.charge(1);
             switch (phase) {
                 case PERIOD -> period();
                 case ALIGN -> align();

@@ -104,7 +104,7 @@ final class CountBillDescent<K> implements AutoCloseable {
         }
         budget.checkpoint();
         do {
-            budget.check();
+            budget.charge(1);
             if (wake != null) {
                 var candidate = wake;
                 wake = wake.next;

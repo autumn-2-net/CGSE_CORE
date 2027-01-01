@@ -31,18 +31,18 @@ public final class WaitAnalysis {
         Map<String, Owner<K>> byId = new LinkedHashMap<>();
         Map<K, List<Owner<K>>> holders = new HashMap<>();
         for (Owner<K> owner : owners) {
-            budget.check();
+            budget.charge(1);
             if (byId.putIfAbsent(owner.id(), owner) != null) throw new IllegalArgumentException("Duplicate wait owner");
             for (K key : owner.held().keySet()) holders.computeIfAbsent(key, ignored -> new ArrayList<>()).add(owner);
         }
         Map<String, Set<String>> edges = new LinkedHashMap<>();
         for (Owner<K> owner : owners) {
-            budget.check();
+            budget.charge(1);
             if (!owner.completeVisibility() || owner.inFlightOrExternalEvent() || owner.waits().isEmpty()) continue;
             Set<String> waitsFor = new LinkedHashSet<>();
             boolean closed = true;
             for (var wait : owner.waits().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (freelyAvailable.getOrDefault(wait.getKey(), 0L) > 0) {
                     closed = false;
                     break;
@@ -71,7 +71,7 @@ public final class WaitAnalysis {
             }
         });
         while (!open.isEmpty()) {
-            budget.check();
+            budget.charge(1);
             String id = open.removeFirst();
             if (edges.remove(id) != null) open.addAll(dependents.getOrDefault(id, Set.of()));
         }

@@ -110,7 +110,7 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
         double cost = 0;
         boolean one = false, paid = true;
         for (var e : r.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = e.getKey();
             long debit = e.getValue(), have = stock.getOrDefault(key, 0L);
             one |= have / 2 < debit;
@@ -171,7 +171,7 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
 
     private boolean split(Offer<K> offer, List<Block<K>> into, long runs) {
         for (long step = 1; runs > 0; step *= 2) {
-            budget.check();
+            budget.charge(1);
             if (!reserve(48)) return false;
             long count = Math.min(runs, step);
             if (count > 1) differences = 0;
@@ -290,7 +290,7 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
     }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         if (!sorted) {
             if (cursor < sources.size()) {
                 price(sources.get(cursor++));

@@ -55,7 +55,7 @@ final class CountMacroLink<K> {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 continue;
             }
-            budget.check();
+            budget.charge(1);
             var column = new SequenceSummary.Row();
             column.batch(first.inputs().getOrDefault(key, 0L), first.outputs().getOrDefault(key, 0L), starts);
             column.batch(last.inputs().getOrDefault(key, 0L), last.outputs().getOrDefault(key, 0L), finishes);

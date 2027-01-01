@@ -14,13 +14,13 @@ final class CountLatticeStructure implements AutoCloseable {
     record Equation(Map<Integer, BigInteger> terms, BigInteger upper, BigInteger lower) {
         BigInteger project(ExactRational[] point, Face orientation, PlanningBudget budget) {
             if (lower == null) return upper;
-            budget.check();
+            budget.charge(1);
             if (orientation == Face.MIDDLE) return lower.add(upper).shiftRight(1);
             if (orientation == Face.UPPER) return upper;
             if (orientation == Face.LOWER) return lower;
             ExactRational value = ExactRational.ZERO;
             for (var term : terms.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 value = value.add(point[term.getKey()].multiply(ExactRational.of(term.getValue())));
             }
             return value.floor().max(lower).min(upper);
@@ -81,7 +81,7 @@ final class CountLatticeStructure implements AutoCloseable {
                 }
                 var row = rows.get(index);
                 if (terms == null) {
-                    budget.check();
+                    budget.charge(1);
                     terms = row.terms().entrySet().iterator();
                     if (pass == 0) {
                         long size = (row.upper().bitLength() + 7L) / 8;
@@ -92,14 +92,14 @@ final class CountLatticeStructure implements AutoCloseable {
                     }
                 }
                 while (terms.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var term = terms.next();
                     if (pass == 0) {
                         long bits = term.getValue().bitLength() + 7L;
                         bytes += 128L + bits / 4;
                         magnitude = Math.max(magnitude, bits / 8);
                     } else if (opposite != null) {
-                        budget.check();
+                        budget.charge(1);
                         opposite.put(term.getKey(), term.getValue().negate());
                     }
                     if (budget.yieldRequested()) return false;
@@ -123,7 +123,7 @@ final class CountLatticeStructure implements AutoCloseable {
             var low = bound.negate();
             if (pass == 2 ? !row.upper().equals(low) : row.upper().compareTo(low) < 0) return;
             if (pass == 3) {
-                budget.check();
+                budget.charge(1);
                 retained += (low.bitLength() + 7L) / 8;
                 result.hasBands = true;
             }
@@ -160,7 +160,7 @@ final class CountLatticeStructure implements AutoCloseable {
     long workspaceBytes(BigInteger[] lower, BigInteger[] upper) {
         long magnitude = magnitudeBytes;
         for (int i = 0; i < lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             magnitude = Math.max(magnitude, (Math.max(lower[i].bitLength(), upper[i].bitLength()) + 7L) / 8);
         }
         return 2048L + (512L + 8L * magnitude) * lower.length + (64L + 2L * magnitude) * equations.size();

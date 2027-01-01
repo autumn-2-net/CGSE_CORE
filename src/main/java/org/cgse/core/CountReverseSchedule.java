@@ -42,18 +42,18 @@ final class CountReverseSchedule<K> implements AutoCloseable {
         // ports and both recipe indices. Subsearches reserve their own state.
         long ports = 0, bits = 64;
         for (int i = 0; i < counts.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (counts[i].signum() < 0) { done = true; return; }
             if (counts[i].signum() == 0) continue;
             var rule = original.recipes.get(i);
             ports += (long) rule.inputs().size() + rule.outputs().size();
             bits = Math.max(bits, counts[i].bitLength() + 64L);
             for (K key : rule.inputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!original.external.contains(key)) bits = Math.max(bits, PlanningInventory.exactAmount(original.stock, key).bitLength() + 64L);
             }
             for (K key : rule.outputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!original.external.contains(key)) bits = Math.max(bits, PlanningInventory.exactAmount(original.stock, key).bitLength() + 64L);
             }
         }
@@ -69,11 +69,11 @@ final class CountReverseSchedule<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         try {
-            budget.check();
+            budget.charge(1);
             if (phase == 0) {
                 if (recipe < counts.length) return prepareRecipe(recipe++);
                 for (var amount : finalStock.values()) {
-                    budget.check();
+                    budget.charge(1);
                     if (amount.signum() < 0) return stop();
                 }
                 values = positiveCounts.toArray(BigInteger[]::new);
@@ -110,7 +110,7 @@ final class CountReverseSchedule<K> implements AutoCloseable {
                 if (!counting.step(budget)) return false;
                 if (counting.result().size() != expected.size()) return stop();
                 for (var entry : expected.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (!entry.getValue().equals(counting.result().get(entry.getKey()))) return stop();
                 }
                 summary = SummaryComputation.borrowed(proposed, originals, budget);
@@ -119,7 +119,7 @@ final class CountReverseSchedule<K> implements AutoCloseable {
             }
             if (!summary.step()) return false;
             for (var need : summary.result().required().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!original.external.contains(need.getKey()) &&
                         need.getValue().compareTo(PlanningInventory.exactAmount(original.stock, need.getKey())) > 0)
                     return stop();
@@ -140,7 +140,7 @@ final class CountReverseSchedule<K> implements AutoCloseable {
         // their explicitly supplied ports can be projected away here. Reusable
         // configurations are exact read arcs and keep both sides of the arc.
         for (var slot : rule.slots()) {
-            budget.check();
+            budget.charge(1);
             if (slot.configuration() && !slot.reusable() && !original.external.contains(slot.key())) return stop();
         }
         if (originals.putIfAbsent(rule.id(), rule) != null) return stop();
@@ -148,14 +148,14 @@ final class CountReverseSchedule<K> implements AutoCloseable {
         var slots = new ArrayList<GraphRecipe.Slot<Integer>>();
         var outputs = new LinkedHashMap<Integer, Long>();
         for (var port : rule.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (original.external.contains(port.getKey())) continue;
             int id = key(port.getKey());
             outputs.put(id, port.getValue());
             finalStock.merge(id, BigInteger.valueOf(port.getValue()).multiply(count).negate(), BigInteger::add);
         }
         for (var port : rule.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (original.external.contains(port.getKey())) continue;
             int id = key(port.getKey());
             slots.add(new GraphRecipe.Slot<>(id, port.getValue()));
@@ -189,8 +189,11 @@ final class CountReverseSchedule<K> implements AutoCloseable {
     /** Reverse the compressed DAG, never its expanded firing occurrences. */
     private boolean reverseStep() {
         for (int operation = 0; operation < 32; operation++) {
-            budget.check();
-            if (frames.isEmpty()) return true;
+            if (frames.isEmpty()) {
+                budget.checkpoint();
+                return true;
+            }
+            budget.charge(1);
             Frame frame = frames.peek();
             PlanStep child = frame.next();
             if (child != null && !reversed.containsKey(child)) {

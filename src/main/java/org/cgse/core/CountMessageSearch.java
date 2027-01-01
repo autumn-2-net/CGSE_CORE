@@ -125,13 +125,13 @@ final class CountMessageSearch implements CountContinuation {
         // scratch. Layer tables and DFS frames are acquired only when needed.
         long bytes = 2048L + 144L * lower.length + 192L * rows.size();
         for (int i = 0; i < lower.length; ++i) {
-            budget.check();
+            budget.charge(1);
             if (lower[i] == null || upper[i] == null) return null;
             long bits = Math.max(lower[i].bitLength(), upper[i].bitLength());
             if (bits > Long.SIZE) bytes += (bits + 7) / 8;
         }
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             if (row.terms().size() > Integer.MAX_VALUE - 9) return null;
             long size = 256L * row.terms().size() + (row.upper().bitLength() + 7L) / 8;
             for (var a : row.terms().values()) {
@@ -168,7 +168,7 @@ final class CountMessageSearch implements CountContinuation {
         belief = new double[n][]; logs = new double[n][];
         long domainCells = 0;
         for (int i = 0; i < n; i++) {
-            budget.check();
+            budget.charge(1);
             BigInteger width = upper[i].subtract(lower[i]);
             if (width.signum() < 0 || width.compareTo(BigInteger.valueOf(MAX_WIDTH)) > 0) return false;
             widths[i] = width.intValue();
@@ -231,7 +231,7 @@ final class CountMessageSearch implements CountContinuation {
         var bounds = new LinkedHashMap<Map<Integer, BigInteger>, BigInteger>();
         boolean weighted = false, equality = false;
         for (var row : original) {
-            budget.check();
+            budget.charge(1);
             // Opposite faces need not look opposite until known terms
             // have been paid. Pair them in the free coordinates, keeping
             // the original box and rows for candidate verification.
@@ -239,7 +239,7 @@ final class CountMessageSearch implements CountContinuation {
             Map<Integer, BigInteger> residual = null;
             BigInteger divisor = BigInteger.ZERO;
             for (var t : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (t.getKey() < 0 || t.getKey() >= lower.length || t.getValue().signum() == 0) return false;
                 budget.operation(PlanningBudget.Operation.INTEGER, t.getValue().bitLength());
                 weighted |= t.getValue().abs().compareTo(BigInteger.ONE) > 0;
@@ -435,7 +435,7 @@ final class CountMessageSearch implements CountContinuation {
     // numerical sweep. Even a relaxed row must still pass verify().
     private boolean determined() {
         for (int i = 0; i < masks.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (Integer.bitCount(masks[i]) != 1) return false;
             values[i] = Integer.numberOfTrailingZeros(masks[i]);
         }
@@ -472,7 +472,7 @@ final class CountMessageSearch implements CountContinuation {
         // finally one-sided capacities. All rows already constrain exact
         // supports, joint rounding and verification from the first step.
         if (rounding != null && branches == 0 && sweeps < f.warmup) {
-            budget.check();
+            budget.charge(1);
             cursor++;
             return;
         }
@@ -616,7 +616,7 @@ final class CountMessageSearch implements CountContinuation {
         int selected = -1; double best = Double.NEGATIVE_INFINITY;
         boolean firstProbe = branches == 0 && improvingRoot();
         for (int i = 0; i < masks.length; i++) {
-            budget.check(); if (Integer.bitCount(masks[i]) <= 1) continue;
+            budget.charge(1); if (Integer.bitCount(masks[i]) <= 1) continue;
             if (firstProbe) rootChoices++;
             double score = 0; budget.charge(belief[i].length);
             for (double p : belief[i]) if (p > 0) score += p * StrictMath.log(p);
@@ -644,7 +644,7 @@ final class CountMessageSearch implements CountContinuation {
 
     private void nextBranch() {
         while (!stack.isEmpty()) {
-            budget.check(); int last = stack.size() - 1; Frame f = stack.get(last);
+            budget.charge(1); int last = stack.size() - 1; Frame f = stack.get(last);
             if (f.next == f.values.length) {
                 stack.remove(last);
                 long bytes = frameBytes(f.values);

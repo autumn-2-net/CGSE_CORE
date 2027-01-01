@@ -33,12 +33,12 @@ public final class ExactFactorAllowanceTest {
         var b = new PlanningBudget(0, 20_000_000, 256L << 20,
                 () -> stop != 0 && ++calls[0] >= stop, System::nanoTime);
         try (var f = new ExactSparseFactor(columns, b)) {
-            if (!f.advance(() -> { b.check(); return true; })) throw new AssertionError("unpaid pivot");
+            if (!f.advance(() -> { b.charge(1); return true; })) throw new AssertionError("unpaid pivot");
             if (!f.ready()) return;
             for (boolean transpose : List.of(false, true)) {
                 var x = rhs.clone();
-                if (transpose) f.transpose(x, b::check);
-                else f.solve(x, b::check);
+                if (transpose) f.transpose(x, () -> b.charge(1));
+                else f.solve(x, () -> b.charge(1));
                 var sums = new ExactRational[x.length];
                 Arrays.fill(sums, ExactRational.ZERO);
                 for (int j = 0; j < x.length; j++) for (var e : columns.get(j).entrySet()) {
@@ -86,7 +86,7 @@ public final class ExactFactorAllowanceTest {
         for (int i = 0; i < 12; i++) columns.add(Map.of(i, ExactRational.ONE));
         var reference = new PlanningBudget(0, 10_000, () -> false);
         try (var full = new ExactSparseFactor(columns, reference)) {
-            if (!full.advance(() -> { reference.check(); return true; }) || !full.ready())
+            if (!full.advance(() -> { reference.charge(1); return true; }) || !full.ready())
                 throw new AssertionError("identity factor");
         }
         long required = reference.searchWork();
@@ -95,7 +95,7 @@ public final class ExactFactorAllowanceTest {
             var budget = new PlanningBudget(0, cap, () -> false);
             try (var factor = new ExactSparseFactor(columns, budget)) {
                 try {
-                    factor.advance(() -> { budget.check(); return true; });
+                    factor.advance(() -> { budget.charge(1); return true; });
                     if (cap < required || !factor.ready()) throw new AssertionError("missing interruption");
                 } catch (PlanningBudget.Exhausted stop) {
                     if (stop.limit() != PlanningStatus.Stop.SEARCH_LIMIT || cap >= required || factor.ready()) throw stop;
@@ -107,13 +107,13 @@ public final class ExactFactorAllowanceTest {
         try (var factor = new ExactSparseFactor(columns, cancel)) {
             boolean paused = !factor.advance(() -> {
                 if (cancel.searchWork() > 0) return false;
-                cancel.check();
+                cancel.charge(1);
                 return true;
             });
             if (!paused || factor.ready()) throw new AssertionError("premature publication");
             cancel.cancel();
             try {
-                factor.advance(() -> { cancel.check(); return true; });
+                factor.advance(() -> { cancel.charge(1); return true; });
                 throw new AssertionError("lost cancellation");
             } catch (CancellationException expected) {
                 if (cancel.reservedBytes() != 0 || factor.ready()) throw new AssertionError("cancelled factor");

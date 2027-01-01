@@ -116,7 +116,7 @@ final class CountSeparator implements CountContinuation.WithProof {
             child = buckets.size();
         }
         while (child != 0) {
-            budget.check();
+            budget.charge(1);
             var bucket = buckets.get(--child);
             int value = bucket.get(key(bucket));
             if (value < 0) throw new IllegalStateException("Lost separator reconstruction");
@@ -132,7 +132,7 @@ final class CountSeparator implements CountContinuation.WithProof {
 
     private boolean evaluate(Bucket bucket) {
         if (!cell) {
-            budget.check();
+            budget.charge(1);
             if (bucket.pages != null && !beginCell(bucket)) return finish(false, "table_memory_limit");
             cell = true;
             if (budget.yieldRequested()) return false;
@@ -142,7 +142,7 @@ final class CountSeparator implements CountContinuation.WithProof {
         int accepted = -1;
         while (bucket.failed < domains[bucket.variable]) {
             if (!testing) {
-                budget.check();
+                budget.charge(1);
                 assignment[bucket.variable] = bucket.failed;
                 testing = true;
                 child = 0;
@@ -213,7 +213,7 @@ final class CountSeparator implements CountContinuation.WithProof {
     private int key(Bucket bucket) {
         int code = 0, scale = 1;
         for (int id : bucket.separator) {
-            budget.check();
+            budget.charge(1);
             code += assignment[id] * scale;
             scale *= domains[id];
         }

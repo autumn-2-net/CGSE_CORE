@@ -435,6 +435,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private boolean certify() {
         if (certificate == null) {
             if (!debts.hasNext()) { startRecovery(); return false; }
+            budget.charge(1);
             var debt = debts.next();
             var m = materials.get(debt.getKey());
             if (inventoryPoint) {
@@ -604,9 +605,10 @@ final class BalancedFlow<K> implements AutoCloseable {
     boolean step() {
         try (var turn = service.enter(budget)) {
             for (int op = 0; op < 32 && phase != Phase.DONE; op++) {
-                budget.check();
+                if (op != 0 && budget.yieldRequested()) break;
+                budget.checkpoint();
                 switch (phase) {
-                    case DISCOVER -> discover();
+                    case DISCOVER -> { budget.charge(1); discover(); }
                     case PACKET -> {
                         if (packet.proposal == null) {
                             if (!packet.step()) break;
@@ -619,8 +621,8 @@ final class BalancedFlow<K> implements AutoCloseable {
                         packet = null;
                         beginBalance();
                     }
-                    case INVENTORY -> tryInventory();
-                    case ROW -> row();
+                    case INVENTORY -> { budget.charge(1); tryInventory(); }
+                    case ROW -> { budget.charge(1); row(); }
                     case SOLVE -> {
                         if (!balance.step()) return false;
                         point = balance.point();
@@ -675,11 +677,12 @@ final class BalancedFlow<K> implements AutoCloseable {
                         startStock();
                     }
                     case RETURNS -> {
+                        budget.charge(1);
                         if (returns.compile(folding)) phase = Phase.STOCK;
                     }
-                    case STOCK -> stockRow();
+                    case STOCK -> { budget.charge(1); stockRow(); }
                     case TERMINAL -> {
-                        if (terminal == null) { sortTerminal(); break; }
+                        if (terminal == null) { budget.charge(1); sortTerminal(); break; }
                         if (!terminal.step()) return false;
                         point = terminal.counts();
                         if (point != null) unpaid = terminal.priceBound();
@@ -741,6 +744,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                         else { returns.begin(); phase = Phase.PAYMENT; }
                     }
                     case PAYMENT -> {
+                        budget.charge(1);
                         if (!returns.price(tableau, folding)) break;
                         if (tableau.attained()) phase = Phase.SURPLUS;
                         else {
@@ -750,8 +754,8 @@ final class BalancedFlow<K> implements AutoCloseable {
                             phase = Phase.SIMPLEX;
                         }
                     }
-                    case SURPLUS -> checkSurplus();
-                    case CREDITS -> credit();
+                    case SURPLUS -> { budget.charge(1); checkSurplus(); }
+                    case CREDITS -> { budget.charge(1); credit(); }
                     case CERTIFY -> {
                         if (certify()) return false;
                     }
@@ -791,6 +795,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                     }
                     case POINT -> {
                         if (at < columns) {
+                            budget.charge(1);
                             if (scale != null) point[at] = scale.count(at);
                             else {
                                 var x = folding == null ? tableau.count(at) : folding.count(tableau, at);
@@ -812,8 +817,9 @@ final class BalancedFlow<K> implements AutoCloseable {
                         if (pricingExchange) startExchange();
                         else phase = links != null ? Phase.CHECK : Phase.SLOTS;
                     }
-                    case SLOTS -> trimChoices();
+                    case SLOTS -> { budget.charge(1); trimChoices(); }
                     case ROUND -> {
+                        budget.charge(1);
                         repair.step();
                         if (!repair.done) break;
                         if (repair.repaired) {
@@ -822,7 +828,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                         } else resumeSeparation();
                     }
                     case TRAP -> {
-                        if (at < order.size()) trapRow();
+                        if (at < order.size()) { budget.charge(1); trapRow(); }
                         else {
                             if (!trap.step()) return false;
                             if (trap.cuts().isEmpty()) {
@@ -850,13 +856,14 @@ final class BalancedFlow<K> implements AutoCloseable {
                             minimizing = false;
                         }
                         if (!debts.hasNext()) { startRecovery(); break; }
+                        budget.charge(1);
                         var debt = debts.next();
                         var id = materials.get(debt.getKey()).purchase;
                         if (id < 0) { phase = Phase.DONE; break; }
                         tableau.checkMinimum(id, debt.getValue());
                         minimizing = true;
                     }
-                    case CHECK -> check();
+                    case CHECK -> { budget.charge(1); checkMaterial(); }
                     case PRICE -> {
                         boolean solving = price.proof != null && price.proof.solving();
                         price.advance();
@@ -1681,7 +1688,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (value.signum() == 0) { terms = null; at++; }
     }
 
-    private void check() {
+    private void checkMaterial() {
         if (at == order.size()) {
             if (repair != null && !repair.repaired) phase = Phase.ROUND;
             else if (stockReduced && deferred) separate();
@@ -1708,7 +1715,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                 long bytes = 192L + (change.bitLength() >>> 3);
                 if (!reserve(bytes)) return;
                 lossBytes += bytes;
-                if (paidLoss == null) paidLoss = new TreeMap<>((a, b) -> { budget.check(); return a.compareTo(b); });
+                if (paidLoss == null) paidLoss = new TreeMap<>((a, b) -> { budget.charge(1); return a.compareTo(b); });
                 paidLoss.merge(m.refund(t.getKey()), change.negate(), BigInteger::add);
             }
             value = value.add(change);
@@ -1875,6 +1882,7 @@ final class BalancedFlow<K> implements AutoCloseable {
             }
             // The inverse problem starts at the final inventory. Break
             // its ties in reverse first-use order of the original witness.
+            budget.charge(1);
             var a = actions.get(descent == null ? at : descent.column(at));
             at++;
             value = count(a.column);
@@ -1981,6 +1989,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                 }
                 return;
             }
+            if (raw != null || bills.hasNext()) budget.charge(1);
             if (raw == null) {
                 if (!bills.hasNext()) { startRecovery(); return; }
                 var bill = bills.next();

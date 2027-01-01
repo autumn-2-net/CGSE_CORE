@@ -57,7 +57,7 @@ final class CountInterfaceSplit {
     private void size(PlanningBudget budget) {
         int id = live.nextSetBit(cursor);
         if (id >= 0) {
-            budget.check();
+            budget.charge(1);
             cursor = id + 1;
             vertices++;
             edges += graph[id].cardinality();
@@ -110,7 +110,7 @@ final class CountInterfaceSplit {
             after = components.parts.largest;
             components = null;
         } else after = scores.largestAfter(id);
-        budget.check();
+        budget.charge(1);
         cursor = id + 1;
         int adjacent = graph[id].cardinality();
         BigInteger range = upper[id].subtract(lower[id]);
@@ -140,7 +140,7 @@ final class CountInterfaceSplit {
                     pending.set(first);
                     parts.count++;
                 }
-                budget.check();
+                budget.charge(1);
                 int id = pending.nextSetBit(0);
                 pending.clear(id);
                 unseen.clear(id);

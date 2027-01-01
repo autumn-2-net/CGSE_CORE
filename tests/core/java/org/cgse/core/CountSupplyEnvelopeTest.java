@@ -48,8 +48,8 @@ public final class CountSupplyEnvelopeTest {
         envelope.add(0, x.multiply(TEN), ZERO);
         envelope.add(1, ZERO, y.multiply(valueOf(6)));
         envelope.add(2, x.multiply(valueOf(5)), y.multiply(valueOf(4)));
-        while (!envelope.build()) budget.check();
-        while (!envelope.step()) budget.check();
+        while (!envelope.build()) budget.charge(1);
+        while (!envelope.step()) budget.charge(1);
         if (!envelope.blocked() || envelope.tightPurchases() != 1 ||
                 !envelope.purchased(0).equals(x.multiply(valueOf(5))) || !envelope.purchased(1).equals(ZERO) ||
                 !ONE.equals(envelope.assigned(2)) || !lots.subtract(ONE).equals(envelope.assigned(1)))

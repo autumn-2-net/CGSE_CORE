@@ -71,7 +71,7 @@ final class AcyclicOrientation<K> implements AutoCloseable {
         // One vertex or one port per transition. All calls charge compilation,
         // including optional topology work, independently of search counters.
         for (int i = 0; i < 32 && stage != Stage.DONE; i++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             switch (stage) {
                 case KEYS -> key();
                 case EDGES -> edge();

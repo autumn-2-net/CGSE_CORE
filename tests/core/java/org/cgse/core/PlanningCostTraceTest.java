@@ -54,7 +54,7 @@ public final class PlanningCostTraceTest {
         check(budget.traceContext() == null && foreign.traceContext() == null, "Worker scope leaked");
         conserved(budget);
         var disabled = budget(false);
-        try (var ignored = disabled.trace(SOURCE_GRAPH, SEARCH)) { disabled.check(); }
+        try (var ignored = disabled.trace(SOURCE_GRAPH, SEARCH)) { disabled.charge(1); }
         check(disabled.pipelineMetrics().costs().isEmpty(), "Disabled observer retained a scope");
         try { snapshot.costs().clear(); throw new AssertionError("Mutable snapshot"); }
         catch (UnsupportedOperationException expected) {}
@@ -79,16 +79,16 @@ public final class PlanningCostTraceTest {
             var boundary = new PlanningBudget(0, Long.MAX_VALUE, () -> false);
             boundary.enableMetrics();
             try (var scope = boundary.trace(ALLOCATION, SEARCH)) {
-                if (compilation) { boundary.compilationCharge(Long.MAX_VALUE / 16); boundary.compilationCheck(); }
-                else { boundary.charge(Long.MAX_VALUE / 16); boundary.check(); }
+                if (compilation) { boundary.compilationCharge(Long.MAX_VALUE / 16); boundary.compilationCharge(1); }
+                else { boundary.charge(Long.MAX_VALUE / 16); boundary.charge(1); }
             } catch (PlanningBudget.Exhausted expected) {}
             eq(sum(boundary.pipelineMetrics(), compilation), Long.MAX_VALUE, "CAS saturation lost/wrapped");
         }
         var cancelled = budget(true);
         try (var scope = cancelled.trace(SOURCE_GRAPH, SEARCH)) {
-            cancelled.check();
+            cancelled.charge(1);
             cancelled.cancel();
-            cancelled.check();
+            cancelled.charge(1);
             throw new AssertionError("Cancellation not exercised");
         } catch (CancellationException expected) {}
         eq(sum(cancelled.pipelineMetrics(), false), 16, "Cancellation billed an unperformed step");

@@ -180,7 +180,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     static boolean supports(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                             BigInteger[] upper, PlanningBudget budget) {
         for (BigInteger end : upper) {
-            budget.check();
+            budget.charge(1);
             if (end == null) return false;
         }
         // A weighted live row distinguishes the matching scout from unit flow.
@@ -189,7 +189,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         for (var row : rows) {
             boolean weighted = false;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = term.getKey();
                 BigInteger value = term.getValue();
                 admission.add(value, lower[id], upper[id]);
@@ -1330,7 +1330,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

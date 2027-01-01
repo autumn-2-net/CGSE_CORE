@@ -53,7 +53,7 @@ final class RefillWordNormalForms implements AutoCloseable {
         try {
             if (!allocated) { reserve(512); allocated = true; }
             do {
-                budget.check();
+                budget.charge(1);
                 if (emitting != null) {
                     if (emitted == emitting.reverse().size()) { emitting = null; next++; }
                     else append(emitting.reverse().get(emitted++).representative());

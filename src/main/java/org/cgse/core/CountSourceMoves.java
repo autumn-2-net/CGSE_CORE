@@ -186,10 +186,11 @@ final class CountSourceMoves<K> implements AutoCloseable {
             return false;
         }
         do {
-            budget.check();
+            budget.checkpoint();
             switch (stage) {
                 case CHECK -> {
                     if (recipes.hasNext()) {
+                        budget.charge(1);
                         if (finiteBatchConfiguration(recipes.next())) return done();
                     } else {
                         recipes = original.recipes().values().iterator(); stage = Stage.KEYS;
@@ -197,6 +198,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 }
                 case KEYS -> {
                     if (recipes.hasNext()) {
+                        budget.charge(1);
                         current = recipes.next();
                         ports = current.inputs().keySet().iterator();
                         outputs = false; stage = Stage.PORTS;
@@ -220,6 +222,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         }
                         break;
                     }
+                    budget.charge(1);
                     var key = ports.next();
                     heldProduct |= outputs && stock.containsKey(key);
                     // A stocked carrier produced inside this word can be purchased
@@ -235,9 +238,11 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 }
                 case PRODUCERS -> {
                     if (inputs != null && inputs.hasNext() && !group.indirect) {
+                        budget.charge(1);
                         var input = inputs.next();
                         group.indirect = !external.contains(input) && !compiler.producers(input).isEmpty();
                     } else if (producers.hasNext()) {
+                        budget.charge(1);
                         var r = producers.next();
                         group.add(r);
                         inputs = r.inputs().keySet().iterator();
@@ -251,6 +256,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 case GOALS -> {
                     reserve(256);
                     if (seeds.hasNext()) {
+                        budget.charge(1);
                         var goal = seeds.next();
                         initial.put(goal.getKey(), BigInteger.valueOf(goal.getValue()));
                     } else {
@@ -261,6 +267,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 }
                 case DEMAND -> {
                     if (needs.hasNext()) {
+                        budget.charge(1);
                         var e = needs.next();
                         var have = ignoreTargetStock && original.target().equals(e.getKey()) ?
                                 BigInteger.ZERO : PlanningInventory.exactAmount(stock, e.getKey());
@@ -298,6 +305,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
             case BOUNDS -> {
                 if (force && !heldProduct && original.seeds().isEmpty() &&
                         !coupled && moves.size() == 1 && !displacing && external.isEmpty()) {
+                    budget.charge(1);
                     var g = moves.get(0);
                     if (g.key.equals(original.target()) && RefillBatchCounts.ordinary(g.choices.get(0), g.key)) {
                         lots = new Lots(g.choices);
@@ -317,6 +325,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                     }
                     if (!bounds.step()) return false;
                     if (!bounds.blocked() && row < bounds.size()) {
+                        budget.charge(1);
                         int r = row++;
                         K key = bounds.key(r);
                         // Changing the supply of an intermediate can relax
@@ -337,6 +346,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 // Otherwise an incidental coproduct can make every upstream
                 // preference invisible, even on a two-level network.
                 case ANCHOR -> {
+                    budget.charge(1);
                     if (tail instanceof PlanStep.Sequence s && !s.children().isEmpty()) {
                         tail = s.children().get(s.children().size() - 1);
                     } else if (tail instanceof PlanStep.Repeat r) {
@@ -354,6 +364,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 }
                 case TRIAL -> {
                     if (result.status().executable()) return done();
+                    budget.charge(1);
                     if (exchange) {
                         if (displacing && !anchored) {
                             anchored = true;
@@ -464,6 +475,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
         boolean step() {
             if (!applies) {
                 if (pos < rows.size()) {
+                    budget.charge(1);
                     var r = rows.get(pos++);
                     if (!RefillBatchCounts.ordinary(r, original.target())) return true;
                     var in = r.inputs().entrySet().iterator().next();
@@ -494,6 +506,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 pos = 0;
             }
             var r = rows.get(pos);
+            budget.charge(1);
             var in = r.inputs().entrySet().iterator().next();
             var key = in.getKey();
             if (opening == null) {
@@ -501,6 +514,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 if (!endpoints) copying = price.entrySet().iterator();
             }
             if (copying != null && copying.hasNext()) {
+                budget.charge(1);
                 var e = copying.next();
                 if (e.getValue().signum() > 0) opening.put(e.getKey(), e.getValue());
                 return false;
@@ -622,7 +636,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private boolean finiteBatchConfiguration(GraphRecipe<K> recipe) {
         if (!recipe.batchSensitiveInputs()) return false;
         for (var entry : recipe.configurationInputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (entry.getValue() > recipe.reusableInputs().getOrDefault(entry.getKey(), 0L) && !external.contains(entry.getKey()))
                 return true;
         }

@@ -66,7 +66,7 @@ final class CountPackingSearch implements AutoCloseable {
             slacks[0][r] = bounds[r];
             var sorted = new Integer[size];
             for (int i = 0; i < size; i++) {
-                budget.check();
+                budget.charge(1);
                 long a = coefficients[r][i];
                 if (a <= -(1L << 60) || a >= 1L << 60 || Math.abs(a) >= (1L << 60) - magnitude)
                     throw new IllegalArgumentException("Packing activity range");
@@ -81,11 +81,11 @@ final class CountPackingSearch implements AutoCloseable {
                 suffixMaximum[r][i] = Math.max(suffixMaximum[r][i + 1], Math.abs(coefficients[r][i]));
             final int row = r;
             Arrays.sort(sorted, (a, b) -> {
-                budget.check();
+                budget.charge(1);
                 return Long.compare(Math.abs(coefficients[row][a]), Math.abs(coefficients[row][b]));
             });
             for (int i = size - 1; i >= 0; i--) {
-                budget.check();
+                budget.charge(1);
                 int variable = sorted[i];
                 thresholds[r][i] = Math.abs(coefficients[r][variable]);
                 thresholdMasks[r][i] = thresholdMasks[r][i + 1] | (1L << variable);

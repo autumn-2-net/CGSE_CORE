@@ -59,7 +59,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
             choices = new BigInteger[arity];
             long productBytes = 0;
             for (int slot = 0; slot < choices.length; slot++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var input = checkedInput(slot);
                 int n = input.candidates().size();
                 // A single candidate has one allocation even for a mixed
@@ -111,7 +111,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
 
         FixedBinding(String id, String binding) {
             if (closed || choices != null) throw new IllegalStateException("Expected compact capture");
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             reserve(resolvedBytes(arity));
             this.id = id;
             this.binding = binding;
@@ -122,14 +122,14 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
             if (closed) throw new IllegalStateException("Closed candidate domain");
             do {
                 if (checked < arity) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     checkedInput(checked++);
                 } else if (output < recipe.outputs().size()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var product = recipe.outputs().get(output++);
                     totals.merge(product.what(), product.amount(), CheckedAmounts::add);
                 } else if (slot < arity) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var input = recipe.inputs().get(slot);
                     row.input(port(totals, slot, input.candidates().get(0), input.multiplier()));
                     slot++;
@@ -204,12 +204,12 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
             var left = new LinkedHashMap<K, BigInteger>();
             var allocation = new ArrayList<Map<Integer, Long>>(arity);
             for (var input : recipe.inputs()) {
-                budget.check();
+                budget.charge(1);
                 long need = input.multiplier();
                 boolean shared = false;
                 var selected = new LinkedHashMap<Integer, Long>();
                 for (int i = 0; i < input.candidates().size() && need > 0; i++) {
-                    budget.check();
+                    budget.charge(1);
                     var stack = input.candidates().get(i).stack();
                     if (stack.amount() <= 0) return null;
                     K key = stack.what();
@@ -279,7 +279,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         boolean collecting() { return slot >= 0; }
 
         void step() {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var row = recipe.inputs().get(slot);
             var candidates = row.candidates();
             if (rank == null) {
@@ -357,7 +357,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         if (closed) throw new IllegalStateException("Closed candidate domain");
         if (allocation.size() != arity) throw new IllegalArgumentException("Slot count differs");
         long terms = 0;
-        for (var slot : allocation) { budget.compilationCheck(); terms += slot.size(); }
+        for (var slot : allocation) { budget.compilationCharge(1); terms += slot.size(); }
         long scratch = compositionScratch + 6L * integerBytes(size.bitLength() + 64L) + 128L * terms;
         reserve(scratch);
         try {
@@ -368,13 +368,13 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
     private BigInteger ordinalReserved(List<Map<Integer, Long>> allocation) {
         BigInteger ordinal = BigInteger.ZERO;
         for (int slot = 0; slot < arity; slot++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var input = recipe.inputs().get(slot);
             var selected = allocation.get(slot);
             long copies = 0;
             int candidate = 0;
             for (var e : selected.entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 candidate = e.getKey();
                 if (candidate < 0 || candidate >= input.candidates().size() || e.getValue() <= 0)
                     throw new IllegalArgumentException("Invalid slot allocation");
@@ -431,14 +431,14 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
             reserve(scratch);
             try {
                 for (var output : recipe.outputs()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     physical.add(output.what());
                 }
                 for (int slot = 0; slot < arity; slot++) {
                     var input = recipe.inputs().get(slot);
                     int kept = 0;
                     for (var option : input.candidates()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (!physical.contains(option.stack().what())) kept++;
                     }
                     if (kept == 0) {
@@ -452,7 +452,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
                         var indexes = allowed[slot] = new int[kept];
                         int position = 0;
                         for (int i = 0; i < input.candidates().size(); i++) {
-                            budget.compilationCheck();
+                            budget.compilationCharge(1);
                             if (!physical.contains(input.candidates().get(i).stack().what())) indexes[position++] = i;
                         }
                         radices[slot] = mixed(input) ? compositions(kept, input.multiplier()) : BigInteger.valueOf(kept);
@@ -470,7 +470,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
             try {
                 BigInteger ordinal = BigInteger.ZERO, stride = ONE;
                 for (int slot = arity - 1; slot >= 0; slot--) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var qr = position.divideAndRemainder(radices[slot]);
                     position = qr[0];
                     var choice = qr[1];
@@ -516,7 +516,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         if (size.bitLength() > 4096) return BigInteger.ZERO;
         BigInteger stride = ONE;
         for (int i = arity - 1; i >= 0 && !a.equals(b); i--) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var left = a.divideAndRemainder(radix(i));
             var right = b.divideAndRemainder(radix(i));
             if (!left[1].equals(right[1])) return left[0].equals(right[0]) ? BigInteger.ZERO :
@@ -541,7 +541,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
     private <T> T resolve(BigInteger ordinal, BiFunction<List<GraphRecipe.Slot<K>>, Map<K, Long>, T> build) {
         if (closed) throw new IllegalStateException("Closed candidate domain");
         if (ordinal.signum() < 0 || ordinal.compareTo(size) >= 0) throw new IndexOutOfBoundsException(ordinal.toString());
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         long scratch = resolveScratch();
         reserve(scratch);
         try {
@@ -587,7 +587,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         try {
             BigInteger[] selected = ordinal.signum() == 0 ? null : new BigInteger[arity];
             for (int slot = arity - 1; slot >= 0 && ordinal.signum() > 0; slot--) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (radix(slot) == ONE) continue;
                 BigInteger[] qr = ordinal.divideAndRemainder(radix(slot));
                 selected[slot] = qr[1];
@@ -596,7 +596,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
             var slots = new ArrayList<GraphRecipe.Slot<K>>(arity);
             var outputs = new LinkedHashMap<K, Long>();
             for (var output : recipe.outputs()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 outputs.merge(output.what(), output.amount(), CheckedAmounts::add);
             }
             for (int slot = 0; slot < arity; slot++) {
@@ -620,7 +620,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
 
     private void add(List<GraphRecipe.Slot<K>> slots, LinkedHashMap<K, Long> outputs, int slot,
                      CapturedRecipe.Candidate<K> candidate, long copies) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (slots.size() >= arity) reserve(256L);
         slots.add(port(outputs, slot, candidate, copies));
     }
@@ -643,14 +643,14 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         while (left > 0) {
             boolean found = false;
             for (int at = start; at < n && !found; at++) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 int remaining = n - at - 1;
                 long minimumTail = first ? 1 : 0;
                 BigInteger block = tails(remaining, minimumTail, left - 1);
                 if (rank.compareTo(block) >= 0) { rank = rank.subtract(block); continue; }
                 long low = minimumTail, high = left - 1;
                 while (low < high) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     long middle = low + (high - low) / 2;
                     if (rank.compareTo(tails(remaining, minimumTail, middle)) < 0) high = middle;
                     else low = middle + 1;
@@ -672,7 +672,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
 
     /** Sum weak-composition blocks over a tail-copy interval, never over each copy. */
     private BigInteger tails(int candidates, long from, long through) {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (through < from) return BigInteger.ZERO;
         if (candidates == 0) return from == 0 ? ONE : BigInteger.ZERO;
         BigInteger total = compositions(candidates + 1, through);
@@ -686,7 +686,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
         long terms = Math.min(copies, candidates - 1L);
         BigInteger base = BigInteger.valueOf(copies).add(BigInteger.valueOf(candidates - 1L - terms));
         for (int k = 1; k <= terms; k++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             count = count.multiply(base.add(BigInteger.valueOf(k))).divide(BigInteger.valueOf(k));
         }
         return count;

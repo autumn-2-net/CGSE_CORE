@@ -24,14 +24,15 @@ public class HistoricalBranchSchedulingTest {
     static class Work implements PlanningScheduler.Work<GraphPlan<String>> {
         final IntegerCountSearch<String> search;
         final AtomicInteger closed=new AtomicInteger();
+        final CountDownLatch disposed = new CountDownLatch(1);
         Work(List<GraphRecipe<String>> recipes,long n,Map<String,Long> stock,PlanningBudget budget){
             search=new IntegerCountSearch<>(new GraphCompiler<>(recipes),"P",n,stock,Map.of(),Set.of(),Set.of(),false,true,budget,System.nanoTime());
         }
-        public boolean advance(PlanningScheduler.Slice slice){while(slice.next())if(search.step(slice))return true;else if(search.waitingFor()!=null)return false;return false;}
+        public boolean advance(PlanningScheduler.Slice slice){while(slice.nextUncharged())if(search.step(slice))return true;else if(search.waitingFor()!=null)return false;return false;}
         public GraphPlan<String> result(){return search.result();}
         public CompletableFuture<?> waitingFor(){return search.waitingFor();}
         public GraphPlan<String> limited(PlanningBudget.Exhausted limit){return search.result();}
-        public void close(){closed.incrementAndGet();search.close();}
+        public void close(){closed.incrementAndGet();search.close();disposed.countDown();}
     }
     static GraphPlan<String> run(PlanningScheduler scheduler,String name,List<GraphRecipe<String>> recipes,long n,Map<String,Long> stock)throws Exception{
         var b=budget();b.enableMetrics();var w=new Work(recipes,n,stock,b);
@@ -77,13 +78,13 @@ public class HistoricalBranchSchedulingTest {
         check(w.search.result()==null,"unfunded competing seed produced a plan");w.close();awaitReleased(b);
         // Thousands of work charges performed by another worker must not be charged to this branch again.
         b=budget();final var shared=b;long before=b.threadWork();var pool=Executors.newFixedThreadPool(4);
-        var counts=new ArrayList<Future<Long>>();for(int i=0;i<4;i++)counts.add(pool.submit(()->{long prior=shared.threadWork();for(int j=0;j<10000;j++)shared.check();return shared.threadWork()-prior;}));
+        var counts=new ArrayList<Future<Long>>();for(int i=0;i<4;i++)counts.add(pool.submit(()->{long prior=shared.threadWork();for(int j=0;j<10000;j++)shared.charge(1);return shared.threadWork()-prior;}));
         long sum=0;for(var f:counts)sum+=f.get();pool.shutdown();check(sum==40000&&b.nodes()==40000&&b.threadWork()==before,"work refund/double charge");
         // A deadline while improving an incumbent returns that verified plan.
         var clock=new AtomicLong();var timed=new PlanningBudget(1,1_000_000,128L<<20,()->false,clock::get);
         var timedWork=new Work(List.of(r("expensive",Map.of("R",3L),Map.of("P",2L)),r("cheap",Map.of("R",1L),Map.of("P",1L))),2,Map.of("R",3L),timed){
             @Override public boolean advance(PlanningScheduler.Slice slice){
-                while(slice.next()){
+                while(slice.nextUncharged()){
                     if(search.step(slice))return true;
                     if(search.waitingFor()!=null)return false;
                     if(search.result()!=null)clock.set(2_000_000);
@@ -115,7 +116,12 @@ public class HistoricalBranchSchedulingTest {
             b=budget();w=new Work(competing(false),Long.MAX_VALUE,Map.of("A",1L),b);
             var scheduler=new PlanningScheduler(4,8,64,100_000);var future=scheduler.submit(w,b);
             if(i%2==0)future.cancel(false);else Thread.sleep(1);
-            scheduler.close();awaitReleased(b);check(w.closed.get()==1,"cancel/shutdown cleanup");
+            scheduler.close();
+            // The account can still be empty when a cancelled worker has
+            // started but has not allocated its first workspace.
+            check(w.disposed.await(5, TimeUnit.SECONDS), "cancel/shutdown did not drain");
+            awaitReleased(b);
+            check(w.closed.get()==1,"cancel/shutdown cleanup");
         }
         System.out.println("BRANCH_SCHEDULING_PASS "+checks);
     }

@@ -67,7 +67,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         // the same right hand side. Do not solve that LP twice on refusal.
         tight = !bill.isEmpty() && !(needStock && CapturedBounds.unitBill(bill));
         for (K key : activation.deficits().keySet()) {
-            budget.check();
+            budget.charge(1);
             startup.put(key, columns++);
         }
     }
@@ -125,13 +125,13 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     }
 
     private boolean begin(CapturedBounds.Rule<K> next) {
-        budget.check();
+        budget.charge(1);
         for (var input : next.inputs()) if (input.candidates().isEmpty()) return true;
         if (!reserve(FORM_BYTES * (1L + next.inputs().size() + next.outputs().size()))) return false;
         rule = next;
         balance = new LinkedHashMap<>();
         for (var out : rule.outputs()) {
-            budget.check();
+            budget.charge(1);
             output(rule, balance, out.what(), BigInteger.valueOf(out.amount()));
         }
         slots = rule.inputs().iterator();
@@ -145,7 +145,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     // each use has a positive multiplicity. The lift copies that minimum to
     // every occurrence, multiplied by the common divisor removed below.
     private boolean add(CapturedRecipe.Input<K> input) {
-        budget.check();
+        budget.charge(1);
         BigInteger factor = BigInteger.valueOf(input.multiplier());
         if (input.candidates().size() == 1) {
             alternative(rule, balance, input.candidates().get(0), factor);
@@ -154,7 +154,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         var options = new LinkedHashSet<Map<Integer, BigInteger>>();
         boolean signed = false;
         for (var c : input.candidates()) {
-            budget.check();
+            budget.charge(1);
             var row = new LinkedHashMap<Integer, BigInteger>();
             alternative(rule, row, c, ONE);
             row.values().removeIf(ZERO::equals);
@@ -180,7 +180,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
             factor = factor.multiply(unit);
             var scaled = new LinkedHashSet<Map<Integer, BigInteger>>();
             for (var option : options) {
-                budget.check();
+                budget.charge(1);
                 var row = new LinkedHashMap<Integer, BigInteger>();
                 for (var e : option.entrySet()) row.put(e.getKey(), e.getValue().divide(unit));
                 scaled.add(row);
@@ -193,7 +193,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
             m = new Minimum(columns++, signed ? columns++ : -1);
             minima.put(options, m);
             for (var form : options) {
-                budget.check();
+                budget.charge(1);
                 var row = new LinkedHashMap<>(form);
                 row.put(m.positive, ONE);
                 if (m.negative >= 0) row.put(m.negative, ONE.negate());
@@ -247,14 +247,14 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         var model = new ArrayList<>(rows);
         var row = new LinkedHashMap<Integer, BigInteger>();
         term(row, order.target(), ZERO);
-        for (K k : order.required().keySet()) { budget.check(); term(row, k, ZERO); }
+        for (K k : order.required().keySet()) { budget.charge(1); term(row, k, ZERO); }
         if (gross >= 0) row.put(gross, BigInteger.valueOf(-order.amount()));
         for (var e : keys.entrySet()) {
-            budget.check();
+            budget.charge(1);
             row.put(e.getValue(), order.demand(e.getKey()).negate());
         }
         for (var e : startup.entrySet()) {
-            budget.check();
+            budget.charge(1);
             row.put(e.getValue(), activation.deficits().get(e.getKey()).negate());
         }
         int width = columns;
@@ -263,7 +263,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
             int minimum = bill.size() == 1 ? -1 : width++;
             if (minimum >= 0) row.put(minimum, ONE.negate());
             for (var e : bill.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 Integer index = keys.get(e.getKey());
                 if (index == null) {
                     model.add(new ExactLinearProgram.Constraint(Map.of(), ONE.negate()));
@@ -287,7 +287,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     private CapturedBounds.Price<K> scale(ExactRational[] point) {
         BigInteger denominator = gross < 0 ? ONE : point[gross].denominator();
         for (var map : List.of(keys, startup)) for (int column : map.values()) {
-            budget.check();
+            budget.charge(1);
             var d = point[column].denominator();
             denominator = denominator.divide(denominator.gcd(d)).multiply(d);
             if (denominator.bitLength() > ExactRational.MAX_BITS) return CapturedBounds.Price.empty();
@@ -299,7 +299,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     private Map<K, BigInteger> weights(ExactRational[] point, BigInteger denominator, Map<K, Integer> columns) {
         var weights = new LinkedHashMap<K, BigInteger>();
         for (var e : columns.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var x = point[e.getValue()];
             if (x.signum() > 0) weights.put(e.getKey(), x.numerator().multiply(denominator.divide(x.denominator())));
         }

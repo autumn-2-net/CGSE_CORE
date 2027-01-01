@@ -40,17 +40,17 @@ public final class CountSessionEvidenceTest {
                 Map.of("ore", 3L), Set.of(), owner)) {
             var evidence = CountSessionBudgetTest.evidence(model, guard);
             var refused = budget(1, 0);
-            refused.check();
+            refused.charge(1);
             cache.remember(model, evidence, refused);
             if (cache.cacheMetrics().entries() != 0 || refused.cachePreparationWork() != 0)
                 throw new AssertionError("write without an allocation");
             var write = budget(1, 1_000);
-            write.check();
+            write.charge(1);
             cache.remember(model, evidence, write);
             if (write.searchWork() != 1 || write.cachePreparationWork() == 0 || write.workRejected())
                 throw new AssertionError("second solve at publication");
             var read = budget(1, 0);
-            read.check();
+            read.charge(1);
             var journal = new CountProof.Journal(1L << 20);
             read.proofJournal(journal);
             var result = CountReceiptChecks.replay(cache, model, read);
@@ -112,7 +112,7 @@ public final class CountSessionEvidenceTest {
             cache.remember(model, CountSessionBudgetTest.evidence(model, guard), owner);
             cache.remember(reversed, CountSessionBudgetTest.evidence(reversed, guard), owner);
             var read = budget(1, 0);
-            read.check();
+            read.charge(1);
             if (!CountReceiptChecks.replay(cache, model, read).contains(guard) || read.workRejected() || read.reservedBytes() != 0)
                 throw new AssertionError("newer translated entry displaced an exact hit");
         }
@@ -124,7 +124,7 @@ public final class CountSessionEvidenceTest {
             ordered.remember(shortfall, CountSessionBudgetTest.evidence(shortfall, root), owner);
             ordered.remember(shortfall, CountSessionBudgetTest.evidence(shortfall, guard), owner);
             var read = budget(1, 0);
-            read.check();
+            read.charge(1);
             if (!CountReceiptChecks.replay(ordered, shortfall, read).equals(List.of(root)) || read.workRejected())
                 throw new AssertionError("a newer conditional exclusion hid a complete root proof");
         }
@@ -143,12 +143,12 @@ public final class CountSessionEvidenceTest {
             // Linear copy room cannot afford trial removals followed by
             // fresh propagations of the entire material chain.
             var writer = budget(1, 16L * recipes.size());
-            writer.check();
+            writer.charge(1);
             cache.remember(model, evidence, writer);
             if (writer.workRejected() || writer.cachePreparationWork() == 0 || writer.peakBytes() != 0)
                 throw new AssertionError("unexpected publication cost");
             var reader = budget(1, 0);
-            reader.check();
+            reader.charge(1);
             var imported = CountReceiptChecks.replay(cache, model, reader);
             if (!imported.equals(List.of(clause))) throw new AssertionError("lost transitive premises");
             CountSessionBudgetTest.verified(model, imported);

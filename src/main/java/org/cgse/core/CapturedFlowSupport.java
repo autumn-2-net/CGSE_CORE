@@ -84,7 +84,7 @@ final class CapturedFlowSupport<K> implements AutoCloseable {
     // indexing all alternatives before allowing a support mask to escape.
     boolean step() {
         for (int i = 0; i < 32 && !complete && !declined; i++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (reading != null) index();
             else if (providers.hasNext()) {
                 int id = providers.next();

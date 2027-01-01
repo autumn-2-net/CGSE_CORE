@@ -192,7 +192,8 @@ final class GraphTraversal<K> implements AutoCloseable {
             } while (discoveredInputs != null && budget.continueTurn());
             return false;
         }
-        if (phase != Phase.REBIND) budget.compilationCheck();
+        if (phase != Phase.REBIND && phase != Phase.PUBLISH) budget.compilationCharge(1);
+        else budget.checkpoint();
         switch (phase) {
             case DISCOVER -> discover();
             case REBIND -> rebindTopology();
@@ -553,7 +554,7 @@ final class GraphTraversal<K> implements AutoCloseable {
         EdgeRow(int[] links) { this.links = links; }
 
         void add(int to) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (links[to] < 0) return;
             links[to] = ~head;
             head = to;

@@ -197,7 +197,7 @@ final class CountResiduePresolve implements AutoCloseable {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 
@@ -205,7 +205,7 @@ final class CountResiduePresolve implements AutoCloseable {
         complete = true;
         if (blocked) cuts.add(new ExactLinearProgram.Constraint(Map.of(), BigInteger.ONE.negate()));
         else for (int i = touched.nextSetBit(0); i >= 0; i = touched.nextSetBit(i + 1)) {
-            budget.check();
+            budget.charge(1);
             if (lower[i].compareTo(initialLower[i]) > 0) cuts.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
             if (upper[i] != null && (initialUpper[i] == null || upper[i].compareTo(initialUpper[i]) < 0))
                 cuts.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));

@@ -321,7 +321,7 @@ final class CountTightFace implements CountContinuation {
     private void assign() {
         if (assigned) {
             while (carrying >= 0) {
-                budget.check();
+                budget.charge(1);
                 int i = carrying;
                 int d = ++digits[i];
                 if (d <= width[i]) {

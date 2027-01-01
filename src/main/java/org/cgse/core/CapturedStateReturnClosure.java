@@ -58,7 +58,7 @@ final class CapturedStateReturnClosure<K> implements AutoCloseable {
     }
 
     private void advance() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (certification != null) {
             if (declaredTerminals != null && declaredTerminals.hasNext()) {
                 K key = declaredTerminals.next();
@@ -187,7 +187,7 @@ final class CapturedStateReturnClosure<K> implements AutoCloseable {
         boolean step() {
             if (found) return true;
             while (rules.hasNext()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (rules.next().accepts(key)) { found = true; return true; }
                 if (!budget.continueTurn()) break;
             }

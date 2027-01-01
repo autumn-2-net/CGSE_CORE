@@ -54,7 +54,7 @@ final class GraphSourceFrontier<K> implements AutoCloseable {
     Map<K, Integer> select(GraphCompiler<K> domain) {
         if (compiler != null && compiler != domain) throw new IllegalStateException("Source domain changed");
         compiler = domain;
-        budget.check();
+        budget.charge(1);
         choices = pending.removeFirst();
         queued.remove(choices);
         if (!seen.add(choices)) return null;
@@ -97,8 +97,8 @@ final class GraphSourceFrontier<K> implements AutoCloseable {
             alternativeOrder.close();
             alternativeOrder = null;
         }
-        budget.check();
         if (!alternatives.hasNext()) return finishAlternatives();
+        budget.charge(1);
         queueNext(alternatives.next(), false);
         return TaskState.RUNNABLE;
     }
@@ -107,13 +107,14 @@ final class GraphSourceFrontier<K> implements AutoCloseable {
     // possible too. Keep both the key and ordinal cursors across a yield.
     private TaskState advanceRepair() {
         do {
-            budget.check();
             if (ordinal == sourceCount) {
                 if (!alternatives.hasNext()) return finishAlternatives();
+                budget.charge(1);
                 repair = alternatives.next();
                 ordinal = 0;
                 sourceCount = compiler.producers(repair).size();
             } else {
+                budget.charge(1);
                 int index = ordinal++;
                 if (index == choices.getOrDefault(repair, 0)) continue;
                 queueChoice(GraphSourceChoices.changed(choices, repair, index), false);

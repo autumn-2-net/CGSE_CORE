@@ -109,8 +109,8 @@ final class CountStockTrap implements AutoCloseable {
     }
 
     boolean step() {
+        budget.checkpoint();
         for (int i = 0; i < 32; i++) {
-            budget.check();
             if (actions == null || !closing && empty.isEmpty() && reduced.isEmpty()) return true;
             if (closing) {
                 if (extend()) {
@@ -120,15 +120,17 @@ final class CountStockTrap implements AutoCloseable {
                     removing = true;
                 }
             } else if (removing) {
-                var erased = selected.pollFirst();
-                if (erased == null) removing = false;
+                if (selected.isEmpty()) removing = false;
                 else {
+                    budget.charge(1);
+                    var erased = selected.removeFirst();
                     erased.selected = false;
                     erased.removed = true;
                     queue.addLast(erased);
                 }
             } else if (action != null) {
                 if (input == action.in.size()) { action = null; continue; }
+                budget.charge(1);
                 var erased = action.in.get(input++);
                 if (!erased.removed) {
                     erased.removed = true;
@@ -140,6 +142,7 @@ final class CountStockTrap implements AutoCloseable {
                     queue.removeFirst();
                     output = 0;
                 } else {
+                    budget.charge(1);
                     var a = erased.in.get(output++);
                     // Every action used to close the preceding cut had at
                     // least one output in it. Revisit such an action if it
@@ -148,9 +151,11 @@ final class CountStockTrap implements AutoCloseable {
                     if (--a.returns == 0) { action = a; input = 0; }
                 }
             } else if (index < actions.length) {
+                budget.charge(1);
                 var a = actions[index++];
                 if (a != null && a.returns == 0) { action = a; input = 0; }
             } else {
+                budget.charge(1);
                 var live = (empty.isEmpty() ? reduced : empty).removeFirst();
                 if (live.removed) continue;
                 surplus = new ArrayList<>();
@@ -177,6 +182,7 @@ final class CountStockTrap implements AutoCloseable {
                 if (!next.selected) select(next);
                 action = next = null;
             } else {
+                budget.charge(1);
                 var n = action.out.get(choice++);
                 if (!n.removed && (next == null || n.selected || n.priority > next.priority)) next = n;
                 if (n.selected) choice = action.out.size();
@@ -185,6 +191,7 @@ final class CountStockTrap implements AutoCloseable {
             if (queue.isEmpty()) return true;
             var current = queue.getFirst();
             if (output < current.out.size()) {
+                budget.charge(1);
                 var a = current.out.get(output++);
                 if (!a.selected) {
                     action = a;
@@ -192,6 +199,7 @@ final class CountStockTrap implements AutoCloseable {
                     choice = 0;
                 }
             } else if (current.exits != null && output - current.out.size() < current.exits.size()) {
+                budget.charge(1);
                 surplus.add(current.exits.get(output++ - current.out.size()));
             } else {
                 queue.removeFirst();

@@ -134,7 +134,7 @@ final class PlanAssembly<K> implements AutoCloseable {
                     stage = Stage.STARTUP;
                     return false;
                 }
-                budget.check();
+                budget.charge(1);
                 var region = graph.regions().get(regionIndex);
                 if (forcedInputs && !uniqueOutput(region)) forcedInputs = false;
                 if (!region.cyclic() || recipeIndex == region.recipes().size()) {
@@ -192,7 +192,7 @@ final class PlanAssembly<K> implements AutoCloseable {
             }
             case WORKING_STOCK -> {
                 if (amounts != null && amounts.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var input = amounts.next();
                     if (!current.configurationInputs().containsKey(input.getKey()) &&
                             current.outputs().getOrDefault(input.getKey(), 0L) >= input.getValue()) {
@@ -207,7 +207,7 @@ final class PlanAssembly<K> implements AutoCloseable {
                     // Shared returned tools can join several recipes into one
                     // region. Their verified count program still benefits from
                     // working stock even when it only needs one startup seed.
-                    budget.check();
+                    budget.charge(1);
                     current = workingRecipes.next();
                     if (current.hasInputReturns() && times.containsKey(current.id())) {
                         amounts = current.inputs().entrySet().iterator();

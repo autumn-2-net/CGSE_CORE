@@ -94,7 +94,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
 
     // Discovery charges this check outside step, once per admitted source.
     void admissionCheck() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
     }
 
     void addSource(int index, CapturedRecipe<K> recipe, CapturedRecipeDomain<K> domain) {
@@ -126,7 +126,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
             if (!byOutput.containsKey(target)) { declined = "output"; return true; }
             if (!activate(byOutput.get(target)) || !reserve(448L * (seeds.size() + 1L))) return true;
             for (var seed : seeds.entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 K key = seed.getKey();
                 var free = PlanningInventory.exactAmount(stock, key).subtract(BigInteger.valueOf(seed.getValue()));
                 if (external.contains(key) || free.signum() < 0 && producers.containsKey(key) && !byOutput.containsKey(key)) {
@@ -146,7 +146,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
             if (slot < source.recipe.inputs().size()) scan(source, source.recipe.inputs().get(slot));
             else if (++scanning == sources.size()) {
                 for (var item : sources) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (item.consumers == 0) ready.addLast(item);
                 }
             }
@@ -163,7 +163,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
             if (matching.declined() != null) { declined = matching.declined(); return true; }
             byOutput.clear();
             for (var e : left.entrySet()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 if (e.getValue().signum() < 0) missing.put(e.getKey(), e.getValue().negate());
             }
             // Numeric balances are no longer needed. Keep homogeneous
@@ -244,7 +244,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
 
     private boolean changed(Source source) {
         for (var row : source.rows) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (row != null && exchanges.changed(row.assigned)) return true;
         }
         return false;
@@ -265,7 +265,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
         if (!fixed && !source.reserveRows(640)) return;
         var choices = fixed ? List.<K>of() : new ArrayList<K>(input.candidates().size());
         for (var item : input.candidates()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             K key = item.stack().what();
             // This is the same self-edge filter as AcyclicSlots. Recovery
             // below uses the unfiltered candidate positions.
@@ -283,7 +283,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
                 quantities = new LinkedHashMap<>();
                 var first = BigInteger.valueOf(mixed ? unit : unit * copies);
                 for (K earlier : choices) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     quantities.put(earlier, first);
                 }
             }
@@ -323,7 +323,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
                 output.equals(BigInteger.ONE) ? needed : CheckedAmounts.ceilDiv(needed, output);
         left.put(key, source.firings.multiply(output).subtract(needed));
         for (int slot = 0; slot < source.rows.size(); slot++) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var row = source.rows.get(slot);
             if (row == null) {
                 var port = source.recipe.inputs().get(slot);
@@ -355,7 +355,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
         if (source.domain == null) {
             // No slot assignment, ranking or binding allocation. The
             // singleton was decoded and charged during domain discovery.
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (!admit(256, 1)) return false;
             variants.add(new CapturedFlowAllocation.Variant(source.index, BigInteger.ZERO, source.firings));
             return true;
@@ -367,7 +367,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
                 var choices = input.candidates();
                 var demand = source.rows.get(slot);
                 if (demand == null) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var copies = input.multiplier() > 1 && source.recipe.mixed(input)
                             ? source.firings.multiply(BigInteger.valueOf(input.multiplier())) : source.firings;
                     counts.add(Map.of(0, copies));
@@ -380,7 +380,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
                 }
                 var row = new LinkedHashMap<Integer, BigInteger>();
                 for (int i = 0; i < choices.size() && !selected.isEmpty(); i++) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var item = choices.get(i).stack();
                     if (demand.quantities != null && selected.containsKey(item.what())) {
                         long size = source.recipe.mixed(input) ? item.amount() : item.amount() * input.multiplier();
@@ -402,7 +402,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget
             if (!admit(recovery.resolvedBytes(), ordinals.size())) return false;
             var batches = recovery.batches();
             for (var ordinal : ordinals) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 variants.add(new CapturedFlowAllocation.Variant(source.index, ordinal, batches.get(ordinal)));
             }
             recovery.close();

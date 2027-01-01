@@ -34,7 +34,7 @@ final class CountCliques implements CountSeparation.Generator {
 
     @Override public boolean step() {
         if (complete) return true;
-        budget.check();
+        budget.charge(1);
         if (cursor < rows.size()) {
             known.add(rows.get(cursor));
             compile(cursor++);
@@ -54,7 +54,7 @@ final class CountCliques implements CountSeparation.Generator {
         while (!available.isEmpty() && CountProof.supportsClique(lower.length, clique.size() + 1)) {
             int best = -1;
             for (int id : available) {
-                budget.check();
+                budget.charge(1);
                 if (best < 0 || score(id).compareTo(score(best)) > 0) best = id;
             }
             clique.add(best);
@@ -103,7 +103,7 @@ final class CountCliques implements CountSeparation.Generator {
             var witnesses = new ArrayList<Integer>();
             var support = new BitSet();
             for (int i = 0; i < literals.size(); i++) for (int j = i + 1; j < literals.size(); j++) {
-                budget.check();
+                budget.charge(1);
                 int index = witness.applyAsInt(literals.get(i), literals.get(j));
                 Integer id = local.get(index);
                 if (id == null) {
@@ -115,7 +115,7 @@ final class CountCliques implements CountSeparation.Generator {
                     local.put(index, id);
                     premises.add(CountProof.row(row));
                     for (int key : row.terms().keySet()) {
-                        budget.check();
+                        budget.charge(1);
                         support.set(key);
                     }
                 }
@@ -125,7 +125,7 @@ final class CountCliques implements CountSeparation.Generator {
             if (!budget.tryReserve(extra)) return false;
             bytes += extra;
             for (int id = support.nextSetBit(0); id >= 0; id = support.nextSetBit(id + 1)) {
-                budget.check();
+                budget.charge(1);
                 premises.add(new CountProof.Row(Map.of(id, BigInteger.ONE.negate()), lower[id].negate()));
                 if (upper[id] != null) premises.add(new CountProof.Row(Map.of(id, BigInteger.ONE), upper[id]));
             }
@@ -152,7 +152,7 @@ final class CountCliques implements CountSeparation.Generator {
         BigInteger minimum = BigInteger.ZERO;
         List<Literal> literals = new ArrayList<>();
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey(), sign = term.getValue().signum();
             if (sign == 0) continue;
             BigInteger endpoint = sign > 0 ? lower[id] : upper[id];
@@ -164,11 +164,11 @@ final class CountCliques implements CountSeparation.Generator {
         BigInteger capacity = row.upper().subtract(minimum);
         if (capacity.signum() < 0) return;
         literals.sort((a, b) -> {
-            budget.check();
+            budget.charge(1);
             return b.weight.compareTo(a.weight);
         });
         for (int i = 0; i < literals.size(); i++) for (int j = i + 1; j < literals.size(); j++) {
-            budget.check();
+            budget.charge(1);
             if (literals.get(i).weight.add(literals.get(j).weight).compareTo(capacity) <= 0) break;
             int a = literals.get(i).index, b = literals.get(j).index;
             if (graph.containsKey(a) && graph.get(a).containsKey(b)) continue;

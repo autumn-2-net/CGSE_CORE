@@ -106,7 +106,7 @@ final class CountSupplyBounds implements AutoCloseable {
         try {
             for (int i = 0; i < 64; i++) {
                 if (i > 0 && budget.yieldRequested()) return false;
-                budget.check();
+                budget.charge(1);
                 switch (phase) {
                     case PREFIX -> classify();
                     case GROUP -> supply();
@@ -1189,7 +1189,7 @@ final class CountSupplyBounds implements AutoCloseable {
 
         boolean step() {
             for (int i = 0; i < 64; i++) {
-                budget.check();
+                budget.charge(1);
                 if (next != null) {
                     if (next.term().signum() < 0) include(next.row());
                     next = next.next();
@@ -1303,7 +1303,7 @@ final class CountSupplyBounds implements AutoCloseable {
         boolean step() {
             for (int i = 0; i < 64; i++) {
                 if (i > 0 && budget.yieldRequested()) return false;
-                budget.check();
+                budget.charge(1);
                 if (at < rows.size()) {
                     if (!evaluate()) return true;
                 } else if (update != null) {

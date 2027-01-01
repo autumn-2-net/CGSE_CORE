@@ -115,7 +115,7 @@ final class GraphOpening<K> implements AutoCloseable {
                 bindings = new LinkedHashMap<>();
             }
             while (path.hasNext()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var recipe = compiler.catalog().get(path.next().entry());
                 bindings.put(recipe.id(), recipe);
                 if (path.hasNext() && !budget.continueTurn()) return TaskState.RUNNABLE;

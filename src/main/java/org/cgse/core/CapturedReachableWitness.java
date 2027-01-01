@@ -77,7 +77,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         if (!reserve(1024)) { done = true; return; }
         try {
             discover(target);
-            for (K key : seeds.keySet()) { budget.compilationCheck(); discover(key); }
+            for (K key : seeds.keySet()) { budget.compilationCharge(1); discover(key); }
             budget.note("candidate_reachable", "start; exact_returns=true; negative_proofs=false");
         } catch (RuntimeException | Error failure) { close(); throw failure; }
     }
@@ -134,7 +134,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     }
 
     private void index() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (discovering >= 0) {
             var recipe = entries.get(discovering).recipe();
             if (discoverSlot == recipe.inputs().size()) { discovering = -1; return; }
@@ -180,13 +180,13 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     private boolean goalsReached() {
         if (!checkGoals) return false;
         checkGoals = false;
-        budget.check();
+        budget.charge(1);
         // Inventory only changes at firing boundaries. Record the goal tests
         // once per firing, including a final reserve that is already funded.
         boolean boundary = prefix >= 0 && cursor == 0 && slot == 0 && candidate == 0;
         if (!supplied(target) && !funded(target, targetGoal, boundary)) return false;
         for (var seed : seeds.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!seed.getKey().equals(target) && !supplied(seed.getKey()) &&
                     !funded(seed.getKey(), BigInteger.valueOf(seed.getValue()), boundary)) return false;
         }
@@ -194,8 +194,8 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     }
 
     private void choose() {
-        budget.check();
         if (cursor == order.size()) { stalled("no_executable_combination"); return; }
+        budget.charge(1);
         int entry = order.get(cursor);
         if (unlocked != null) {
             var ordinal = unlocked;
@@ -285,7 +285,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
                 .add(deltaTarget).subtract(BigInteger.ONE).divide(deltaTarget) : BigInteger.ONE;
         runs = runs.min(BigInteger.valueOf(Long.MAX_VALUE));
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (supplied(input.getKey())) continue;
             BigInteger required = BigInteger.valueOf(input.getValue());
             if (!funded(input.getKey(), required, true)) { next(); return; }
@@ -293,11 +293,11 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             runs = SequenceSummary.batchLimit(runs, have(input.getKey()), required, change);
         }
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!supplied(input.getKey())) put(input.getKey(), have(input.getKey()).subtract(BigInteger.valueOf(input.getValue()).multiply(runs)));
         }
         for (var output : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!supplied(output.getKey())) put(output.getKey(), have(output.getKey()).add(BigInteger.valueOf(output.getValue()).multiply(runs)));
         }
         if (!reserve(64)) return;
@@ -312,7 +312,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         // The optimistic ceiling must not decide it was irrevocable.
         if (canExchange && !capacityChecked && entries.get(entry).recipe().size() > 1) {
             for (var input : recipe.slots()) {
-                budget.check();
+                budget.charge(1);
                 if (entries.get(entry).recipe().inputs().get(input.inputSlot()).candidates().size() <= 1) continue;
                 if (!reversible.containsKey(input.key()) && !reserve(160)) return;
                 reversible.merge(input.key(), BigInteger.valueOf(input.amount()).multiply(runs), BigInteger::add);
@@ -346,21 +346,21 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         try {
             var targets = new HashSet<Integer>();
             for (int source : producers.getOrDefault(target, List.of())) {
-                budget.check();
+                budget.charge(1);
                 if (!declined.contains(source)) targets.add(source);
             }
             var supply = new LinkedHashMap<K, BigInteger>();
             var suppliers = new HashSet<Integer>();
             for (int idx : targets) {
-                budget.check();
+                budget.charge(1);
                 for (var slot : entries.get(idx).recipe().inputs()) for (var c : slot.candidates()) {
-                    budget.check();
+                    budget.charge(1);
                     // A container may itself deliver the requested product.
                     if (target.equals(c.remaining())) return false;
                     K key = c.stack().what();
                     if (supply.putIfAbsent(key, ceilingStock(key)) == null)
                         for (int source : producers.getOrDefault(key, List.of())) {
-                            budget.check();
+                            budget.charge(1);
                             if (!declined.contains(source)) suppliers.add(source);
                         }
                 }
@@ -368,29 +368,29 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             // A null ceiling means unlimited. Self-returns cannot bootstrap a
             // missing tool. Any other incoming return is allowed without limit.
             for (int idx : suppliers) {
-                budget.check();
+                budget.charge(1);
                 var recipe = entries.get(idx).recipe();
                 var runs = ceiling(recipe, null);
                 for (var output : recipe.outputs()) {
-                    budget.check();
+                    budget.charge(1);
                     var n = supply.get(output.what());
                     if (n == null || output.amount() <= 0) continue;
                     supply.put(output.what(), runs == null ? null : n.add(runs.multiply(BigInteger.valueOf(output.amount()))));
                 }
                 for (var slot : recipe.inputs()) for (var c : slot.candidates()) {
-                    budget.check();
+                    budget.charge(1);
                     if (c.remaining() != null && !c.remaining().equals(c.stack().what()) && supply.containsKey(c.remaining()))
                         supply.put(c.remaining(), null);
                 }
             }
             var total = have(target);
             for (int idx : targets) {
-                budget.check();
+                budget.charge(1);
                 var recipe = entries.get(idx).recipe();
                 var runs = ceiling(recipe, supply);
                 if (runs == null) return false;
                 for (var output : recipe.outputs()) {
-                    budget.check();
+                    budget.charge(1);
                     if (target.equals(output.what()) && output.amount() > 0)
                         total = total.add(runs.multiply(BigInteger.valueOf(output.amount())));
                 }
@@ -410,7 +410,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             BigInteger units = BigInteger.ZERO;
             if (slot.multiplier() <= 0) return null;
             for (var c : slot.candidates()) {
-                budget.check();
+                budget.charge(1);
                 K key = c.stack().what();
                 if (supplied(key) || c.stack().amount() <= 0) continue slots;
                 var n = supply == null ? (producers.containsKey(key) ? null : ceilingStock(key)) : supply.get(key);
@@ -430,7 +430,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         // withdrawal: less stock can change which substitute is tried.
         if (!blocked.isEmpty()) {
             for (int index : consumers.getOrDefault(key, List.of())) {
-                budget.check();
+                budget.charge(1);
                 blocked.clear(index);
             }
         }
@@ -530,7 +530,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         }
         BigInteger copies = null;
         for (var entry : guards.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var guard = entry.getValue();
             var delta = have(entry.getKey()).subtract(guard.initial);
             var gap = delta.signum() > 0 ? guard.up : guard.down;
@@ -599,7 +599,8 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         Exchange(String reason, long bytes) { this.reason = reason; scratch = bytes; }
 
         boolean step() {
-            budget.check();
+            if (joint == null && pending == null) budget.charge(1);
+            else budget.checkpoint();
             if (screening) return screen();
             if (joint != null) return jointStep();
             if (pending != null) {
@@ -607,6 +608,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
                 var ordinal = pending.result();
                 pending.close();
                 pending = null;
+                budget.charge(1);
                 if (ordinal == null) return retry();
                 if (runs == null) return demand(ordinal);
                 if (ordinal.equals(old.ordinal())) return retry();
@@ -779,7 +781,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         }
 
         private boolean rewind(K key) {
-            budget.check();
+            budget.charge(1);
             if (supplied(key)) return true;
             if (!after.containsKey(key)) {
                 if (!budget.tryReserve(384)) return false;
@@ -799,7 +801,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             if (ordinal == null) {
                 if (!charge(256L * (seeds.size() + 1L))) return true;
                 for (var entry : seeds.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     bill.put(entry.getKey(), BigInteger.valueOf(entry.getValue()));
                 }
                 bill.put(target, targetGoal);
@@ -810,14 +812,14 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
                     var slots = d.resolve(ordinal).slots();
                     if (!charge(256L * slots.size())) return true;
                     for (var slot : slots) {
-                        budget.check();
+                        budget.charge(1);
                         bill.merge(slot.key(), BigInteger.valueOf(slot.amount()), BigInteger::add);
                     }
                 } finally { budget.release(d.transferResolved(mark)); }
             }
             runs = BigInteger.ZERO;
             for (var e : bill.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = e.getKey();
                 if (supplied(key)) continue;
                 var missing = e.getValue().subtract(have(key));
@@ -859,7 +861,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
                 add(delta, replacement.inputs(), -1);
                 add(delta, replacement.outputs(), 1);
                 for (var change : delta.entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = change.getKey();
                     var start = post(key).add(paid(key).subtract(made(key)).multiply(runs));
                     var diff = change.getValue().multiply(runs);
@@ -877,7 +879,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
 
         private void add(Map<K, BigInteger> delta, Map<K, Long> amounts, int sign) {
             for (var e : amounts.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!supplied(e.getKey())) delta.merge(e.getKey(), BigInteger.valueOf(e.getValue() * sign), BigInteger::add);
             }
         }
@@ -899,7 +901,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             span = 1;
             blocked.clear();
             for (var e : delta.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (e.getValue().signum() != 0) put(e.getKey(), have(e.getKey()).add(e.getValue()));
             }
             // Commit only a progressing exchange. Dispatch the paid successor

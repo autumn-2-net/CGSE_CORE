@@ -160,7 +160,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         int maxLength = (int) Math.min(Integer.MAX_VALUE - 8L, (budget.memoryLimitBytes() - base) / 128L);
         BigInteger limit = BigInteger.valueOf(maxLength);
         for (var count : counts) if (count.signum() > 0) {
-            budget.check();
+            budget.charge(1);
             // A gcd can only decrease by divisibility. Once it is one
             // neither a common repeat nor a shorter word can appear.
             if (!divisor.equals(BigInteger.ONE)) divisor = divisor.gcd(count);
@@ -280,7 +280,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         int other = side.ready.nextSetBit(0);
         if (other == best) other = side.ready.nextSetBit(best + 1);
         while (other >= 0 && dominates(side, best, other)) {
-            budget.check();
+            budget.charge(1);
             other = side.ready.nextSetBit(other + 1);
             if (other == best) other = side.ready.nextSetBit(best + 1);
         }
@@ -506,7 +506,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
                 back.ready.cardinality() > 1 && displacesWriter(best)) {
             int alternative = -1;
             for (int i = back.ready.nextSetBit(0); i >= 0; i = back.ready.nextSetBit(i + 1)) {
-                budget.check();
+                budget.charge(1);
                 if (i == best || back.conflicts[i] > back.conflicts[best] || directTransfer(ports[i]) ||
                         model.recipes.get(i).hasInputReturns() || !protectsReturns(back, i) || displacesWriter(i)) continue;
                 if (alternative < 0 || (long) left[i] * total[alternative] > (long) left[alternative] * total[i])
@@ -520,14 +520,14 @@ final class CountPeriodWindow<K> implements AutoCloseable {
     // Ordinary producers only. A reverse step debits the whole output.
     private boolean displacesWriter(int i) {
         for (int u = portStart(i, true); u < ports[i].length; u++) {
-            budget.check();
+            budget.charge(1);
             var v = ports[i][u];
             var p = v.place;
             if (p.out <= p.last || p.suppliers <= 1) continue;
             long after = p.last - v.out;
             if (p.reverse.maximum <= p.last && p.reverse.minimum > after) return true;
             for (var w = p.reverse; w != null && w.maximum > after && w.minimum <= p.last; w = w.next) {
-                budget.check();
+                budget.charge(1);
                 if (left[w.index] > (w.index == i ? 1 : 0) && w.need <= p.last && w.need > after) return true;
             }
         }
@@ -538,7 +538,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         if (!side.sensitive[i]) return true;
         for (int u = portStart(i, side.reverse), endPort = portEnd(i, side.reverse); u < endPort; u++) {
             var v = ports[i][u];
-            budget.check();
+            budget.charge(1);
             var p = v.place;
             var h = p.hold;
             if (h == null) continue;
@@ -769,12 +769,12 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             int best = -1;
             for (int u = portStart(i, side.reverse), endPort = portEnd(i, side.reverse); u < endPort; u++) {
                 var port = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 var p = port.place;
                 if (side.reverse ? port.out <= port.in || p.out <= p.last : port.in <= port.out || p.in <= p.first)
                     continue;
                 for (var w = side.reverse ? p.reverse : p.forward; w != null; w = w.next) {
-                    budget.check();
+                    budget.charge(1);
                     int k = w.index;
                     if (k == i || left[k] == 0 || best >= 0 && k >= best || dominates(side, i, k)) continue;
                     // The ready sets may still contain invalidations.
@@ -789,7 +789,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         private boolean enabled(Side side, int i) {
             for (int u = portStart(i, side.reverse), endPort = portEnd(i, side.reverse); u < endPort; u++) {
                 var port = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 if (side.reverse ? port.out > port.place.last : port.in > port.place.first) return false;
             }
             return true;
@@ -855,7 +855,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             long available = stock(p);
             if (head == null || available < head.minimum) return;
             for (var w = head; w != null; w = w.next) {
-                budget.check();
+                budget.charge(1);
                 int i = w.index;
                 if (w.need <= available && count(i) < left[i] && (seen[i] != epoch ||
                         blocked[i] == null || blocked[i] == p && available >= threshold[i])) dirty.set(i);
@@ -878,7 +878,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             int n = left[i];
             for (int u = portStart(i, stuck.reverse), endPort = portEnd(i, stuck.reverse); u < endPort; u++) {
                 var port = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 int paid = port.payable(stuck.reverse, stock(port.place), n);
                 if (paid < n) {
                     n = paid;
@@ -894,7 +894,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             if (n == left[i] && --missing == 0) return;
             for (int u = portStart(i, !stuck.reverse), endPort = portEnd(i, !stuck.reverse); u < endPort; u++) {
                 var port = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 long gain = stuck.reverse ? port.in - port.out : port.out - port.in;
                 if (gain <= 0) continue;
                 credit(port.place, (n - before) * gain);
@@ -926,7 +926,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         private boolean pick() {
             int best = -1;
             for (int i = front.ready.nextSetBit(0); i >= 0; i = front.ready.nextSetBit(i + 1)) {
-                budget.check();
+                budget.charge(1);
                 if (deferred.get(i)) continue;
                 if (best < 0) { best = i; continue; }
                 long ratio = (long) left[i] * total[best] - (long) left[best] * total[i];
@@ -938,7 +938,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             version--;
             missing = 0;
             for (var v : ports[best]) {
-                budget.check();
+                budget.charge(1);
                 var p = v.place;
                 long delta = v.out - v.in;
                 p.epoch = version;
@@ -947,7 +947,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
                 if (delta >= 0 || p.consumers <= 1 || p.in <= p.first || p.first + delta >= p.forward.maximum)
                     continue;
                 for (var w = p.forward; w != null; w = w.next) {
-                    budget.check();
+                    budget.charge(1);
                     if (w.index != best && left[w.index] != 0 && w.need <= p.first && w.need > p.first + delta)
                         p.threshold = Math.max(p.threshold, w.need);
                 }
@@ -961,7 +961,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
                 dirty.or(front.ready);
                 if (left[best] == 1) dirty.clear(best);
                 for (var v : ports[best]) {
-                    budget.check();
+                    budget.charge(1);
                     if (v.out > v.in) wake(v.place, v.place.first);
                 }
             }
@@ -976,7 +976,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             if (p.forward == null || p.forward.maximum <= before) return;
             long after = available(p);
             for (var w = p.forward; w != null; w = w.next) {
-                budget.check();
+                budget.charge(1);
                 int i = w.index;
                 if (w.need > before && w.need <= after && left[i] > (i == proposal ? 1 : 0) && !credited.get(i))
                     dirty.set(i);
@@ -1000,13 +1000,13 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             dirty.clear(i);
             for (int u = portStart(i, false), endPort = portEnd(i, false); u < endPort; u++) {
                 var v = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 if (v.in > available(v.place)) return;
             }
             credited.set(i);
             for (int u = portStart(i, true), endPort = portEnd(i, true); u < endPort; u++) {
                 var v = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 if (v.in >= v.out) continue;
                 var p = v.place;
                 long before = available(p);
@@ -1035,7 +1035,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
      */
     private boolean lift(Side side, int k) {
         for (var p : places.values()) {
-            budget.check();
+            budget.charge(1);
             if (Math.max(p.baseIn, p.baseOut) > (Long.MAX_VALUE - p.low) / k) return false;
             long end = side.reverse ? p.last : p.first;
             if (end < p.low && p.spare / (p.low - end) < k - 1L) return false;
@@ -1046,7 +1046,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         programBytes += bytes;
 
         for (var p : places.values()) {
-            budget.check();
+            budget.charge(1);
             p.first = p.low + k * (p.first - p.low);
             p.last = p.low + k * (p.last - p.low);
             p.in *= k;
@@ -1060,7 +1060,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         reset(back);
         side.steps.add(new PlanStep.Repeat(body, k));
         for (int i = 0; i < left.length; i++) {
-            budget.check();
+            budget.charge(1);
             side.placed[i] = (total[i] - left[i]) * k;
             left[i] *= k;
         }
@@ -1156,7 +1156,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             int start = 1;
             long end = firstOpening - 1;
             for (var port : ports[i]) {
-                budget.check();
+                budget.charge(1);
                 var p = port.place;
                 long deficit = (prefix.reverse ? port.out : port.in) - p.low;
                 long net = (prefix.reverse ? p.last : p.first) - p.low;
@@ -1175,7 +1175,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             int required = 1;
             for (int u = portStart(i, side.reverse), endPort = portEnd(i, side.reverse); u < endPort; u++) {
                 var port = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 var p = port.place;
                 long deficit = (side.reverse ? port.out : port.in) - p.low;
                 if (deficit <= 0) continue;
@@ -1194,7 +1194,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             // max(baseIn, baseOut), already checked at indexing time.
             for (int u = portStart(i, !side.reverse), endPort = portEnd(i, !side.reverse); u < endPort; u++) {
                 var port = ports[i][u];
-                budget.check();
+                budget.charge(1);
                 if (side.reverse) port.place.tail += total[i] * Math.max(0L, port.in - port.out);
                 else port.place.head += total[i] * Math.max(0L, port.out - port.in);
             }
@@ -1252,12 +1252,12 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         back.dirty.set(i);
         var list = new ArrayList<Port>();
         for (var e : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (model.external.contains(e.getKey())) continue;
             if (!add(list, i, n, e.getKey(), e.getValue(), recipe.outputs().getOrDefault(e.getKey(), 0L))) return false;
         }
         for (var e : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!recipe.inputs().containsKey(e.getKey()) && !model.external.contains(e.getKey()) &&
                     !add(list, i, n, e.getKey(), 0, e.getValue())) return false;
         }
@@ -1312,7 +1312,7 @@ final class CountPeriodWindow<K> implements AutoCloseable {
         // executable at the componentwise minimum of those starts. With
         // net loss d the last start is the low one, at S - (g - 1)d.
         if (p.in > p.out && !repetitions.equals(BigInteger.ONE)) {
-            budget.check();
+            budget.charge(1);
             stock = stock.subtract(repetitions.subtract(BigInteger.ONE).multiply(BigInteger.valueOf(p.in - p.out)));
         }
         if (stock.signum() < 0 || stock.bitLength() > 63) return false;

@@ -57,7 +57,7 @@ public final class CountTemplateTransferTest {
                               Expected expected) {
         var source = owner();
         var b = expected == Expected.DERIVE ? owner() : account(1, 0, 32L << 10);
-        if (expected != Expected.DERIVE) b.check();
+        if (expected != Expected.DERIVE) b.charge(1);
         var journal = new CountProof.Journal(1L << 20);
         b.proofJournal(journal);
         try (var model = create(rows, stock, demand, source)) {
@@ -114,7 +114,7 @@ public final class CountTemplateTransferTest {
             check(ordinary.reservedBytes() == 0);
             for (long available : new long[]{bytes - 1, bytes}) {
                 var limited = account(1, 0, available);
-                limited.check();
+                limited.charge(1);
                 try (var pool = new CountCutPool(limited)) {
                     check(pool.offer(replay) == (available == bytes));
                     check(limited.reservedBytes() == (available == bytes ? bytes : 0));
@@ -157,7 +157,7 @@ public final class CountTemplateTransferTest {
             check(cost > 1 && paid > 0);
             for (long grant : new long[]{0, 1, cost - 1, cost, cost + 1}) {
                 var limited = account(Math.max(1, grant), 0, 8L << 20);
-                if (grant == 0) limited.check();
+                if (grant == 0) limited.charge(1);
                 long start = limited.threadTicks();
                 var rows = CountReceiptChecks.replay(cache, model, limited).stream().map(CountRowTemplates.Consequence::row).toList();
                 check(rows.contains(exact) && rows.contains(changed) == (grant >= cost));

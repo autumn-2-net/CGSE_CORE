@@ -88,7 +88,7 @@ final class BatchResidual {
     void fundedPrefix(int count) { paid = split = count; }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         if (live == null) return open();
         if (depth >= 0) return recover();
         if (layers.size() == size) return true;

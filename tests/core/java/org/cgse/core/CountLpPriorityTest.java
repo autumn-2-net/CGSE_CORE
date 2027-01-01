@@ -35,7 +35,7 @@ public final class CountLpPriorityTest {
                         try (var turn = ticket.begin()) {
                             if (ticket != owner) {
                                 handedOff = true;
-                                budget.check();
+                                budget.charge(1);
                             } else {
                                 if (!lp.step() && (lp.counts() != null || lp.infeasible()))
                                     throw new AssertionError("Unfinished arm published a conclusion");

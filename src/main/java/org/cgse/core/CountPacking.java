@@ -51,7 +51,7 @@ final class CountPacking implements CountCursor {
         var terms = new LinkedHashMap<Integer, BigInteger>();
         int sign = 0;
         for (var term : source.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             var a = term.getValue();
             rhs = rhs.subtract(a.multiply(lower[id]));
@@ -101,7 +101,7 @@ final class CountPacking implements CountCursor {
             profit = new BigInteger[n];
             int j = 0;
             for (var e : demand.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 variables[j] = e.getKey();
                 profit[j++] = e.getValue().negate();
             }
@@ -116,7 +116,7 @@ final class CountPacking implements CountCursor {
             var estimates = new double[variables.length];
             BigInteger sum = BigInteger.ZERO;
             for (int i = 0; i < variables.length; i++) {
-                budget.check();
+                budget.charge(1);
                 weight[i] = next.getKey().getOrDefault(variables[i], BigInteger.ZERO);
                 sum = sum.add(weight[i]);
                 estimates[i] = weight[i].doubleValue();
@@ -181,7 +181,7 @@ final class CountPacking implements CountCursor {
             return false;
         }
         if (depth < 0) return finish("exhausted_candidate");
-        budget.check();
+        budget.charge(1);
         if (stage[depth] == 0) {
             nodes++;
             if (earned[depth].compareTo(goal) >= 0) {
@@ -198,7 +198,7 @@ final class CountPacking implements CountCursor {
             }
             BigInteger maximum = earned[depth], available = room[depth];
             for (int i = depth; i < order.length; i++) {
-                budget.check();
+                budget.charge(1);
                 int id = order[i];
                 if (cost[id].compareTo(available) <= 0) {
                     available = available.subtract(cost[id]);
@@ -219,7 +219,7 @@ final class CountPacking implements CountCursor {
             stage[depth] = 2;
             boolean fits = true;
             for (int r = 0; r < weights.length; r++) {
-                budget.check();
+                budget.charge(1);
                 if (weights[r][id].compareTo(remaining[depth][r]) > 0) {
                     fits = false;
                     break;
@@ -228,7 +228,7 @@ final class CountPacking implements CountCursor {
             if (fits) {
                 remaining[depth + 1] = new BigInteger[weights.length];
                 for (int r = 0; r < weights.length; r++) {
-                    budget.check();
+                    budget.charge(1);
                     remaining[depth + 1][r] = remaining[depth][r].subtract(weights[r][id]);
                 }
                 earned[depth + 1] = earned[depth].add(profit[id]);
@@ -255,7 +255,7 @@ final class CountPacking implements CountCursor {
         List<Integer> choices = new ArrayList<>();
         double[] ratios = new double[variables.length];
         for (int j = 0; j < variables.length; j++) {
-            budget.check();
+            budget.charge(1);
             if (approximate[r][j] <= 0) continue;
             double residual = Math.max(0, profit[j].doubleValue() - prices[j] + multipliers[r] * approximate[r][j]);
             ratios[j] = residual / approximate[r][j];
@@ -280,7 +280,7 @@ final class CountPacking implements CountCursor {
         double change = next - multipliers[r];
         multipliers[r] = next;
         for (int j = 0; j < variables.length; j++) {
-            budget.check();
+            budget.charge(1);
             prices[j] += change * approximate[r][j];
         }
     }
@@ -301,7 +301,7 @@ final class CountPacking implements CountCursor {
             var multiplier = BigInteger.valueOf(weight(multipliers[r]));
             total = total.add(multiplier.multiply(capacity[r]));
             for (int j = 0; j < variables.length; j++) {
-                budget.check();
+                budget.charge(1);
                 cost[j] = cost[j].add(multiplier.multiply(weights[r][j]));
             }
             return;
@@ -309,7 +309,7 @@ final class CountPacking implements CountCursor {
         Integer[] sorted = new Integer[variables.length];
         Arrays.setAll(sorted, i -> i);
         Arrays.sort(sorted, (a, b) -> {
-            budget.check();
+            budget.charge(1);
             int comparison = profit[b].multiply(cost[a]).compareTo(profit[a].multiply(cost[b]));
             return comparison == 0 ? Integer.compare(a, b) : comparison;
         });
@@ -330,7 +330,7 @@ final class CountPacking implements CountCursor {
         for (var row : original) {
             BigInteger total = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 total = total.add(term.getValue().multiply(value[term.getKey()]));
             }
             if (total.compareTo(row.upper()) > 0) return false;

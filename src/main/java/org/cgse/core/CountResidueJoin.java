@@ -299,7 +299,7 @@ final class CountResidueJoin implements AutoCloseable {
         void reset() { outer = 0; inner = -1; ready = done = false; }
     }
 
-    private void charge() { budget.check(); work++; }
+    private void charge() { budget.charge(1); work++; }
 
     private static int hash(long value) {
         value = (value ^ (value >>> 33)) * 0xff51afd7ed558ccdL;

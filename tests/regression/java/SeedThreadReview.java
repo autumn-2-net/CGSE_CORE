@@ -29,7 +29,7 @@ public class SeedThreadReview {
                 jobs.add(scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
                     public boolean advance(PlanningScheduler.Slice slice) {
                         threads.add(Thread.currentThread().getName());
-                        while (slice.next()) if (opt.step()) return true;
+                        while (slice.nextUncharged()) if (opt.step()) return true;
                         return false;
                     }
                     public GraphPlan<String> result() {

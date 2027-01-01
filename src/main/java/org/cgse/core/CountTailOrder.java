@@ -41,6 +41,8 @@ final class CountTailOrder {
     }
 
     // One charged step per term, row or column. Row links are one-based.
+    boolean complete() { return complete; }
+
     boolean preparing() {
         if (complete) return false;
         if (terms != null) {

@@ -75,7 +75,7 @@ final class CountSubsetClosest implements AutoCloseable {
         if (stage == Stage.DONE) return true;
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.charge(1);
             switch (stage) {
                 case INITIAL -> initialize();
                 case REDUCE -> reduce();
@@ -172,7 +172,7 @@ final class CountSubsetClosest implements AutoCloseable {
         while (next >= 0) {
             int j = next--;
             long q = nearest(mu[k][j]);
-            budget.check();
+            budget.charge(1);
             if (q != 0) subtract(k, j, q);
             if (k < n && j == k - 1) {
                 double m = mu[k][j];
@@ -287,7 +287,7 @@ final class CountSubsetClosest implements AutoCloseable {
                 choice[i] = Math.addExact(choice[i], stride[i]);
                 stride[i] = Math.subtractExact(stride[i] < 0 ? 1L : -1L, stride[i]);
             }
-            budget.check();
+            budget.charge(1);
             double diff = choice[i] - centers[i];
             remaining[i] = remaining[i + 1] - norm[i] * diff * diff;
             if (!(remaining[i] >= bounds[i])) depth++;

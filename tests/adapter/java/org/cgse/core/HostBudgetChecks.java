@@ -14,8 +14,8 @@ public final class HostBudgetChecks {
         if ((cache > 0 && !budget.tryCacheCharge(cache)) || budget.tryCacheCharge(1) ||
                 budget.cachePreparationWork() != cache || budget.searchWork() != search)
             throw new AssertionError("Cache preparation borrowed or multiplied search work");
-        rejected(budget::compilationCheck, "compilation_work", compilation);
-        rejected(budget::check, "search_work", search);
+        rejected(() -> budget.compilationCharge(1), "compilation_work", compilation);
+        rejected(() -> budget.charge(1), "search_work", search);
     }
 
     public static void refuseSearch(PlanningBudget budget) {

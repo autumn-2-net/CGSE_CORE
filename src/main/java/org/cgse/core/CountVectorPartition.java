@@ -134,11 +134,12 @@ final class CountVectorPartition implements CountContinuation {
         budget.checkpoint();
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.checkpoint();
             if (verifying) {
+                budget.charge(1);
                 var row = rows.get(verified); var total = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
-                    budget.check(); integer(total, term.getValue(), candidate[term.getKey()]);
+                    integer(total, term.getValue(), candidate[term.getKey()]);
                     total = total.add(term.getValue().multiply(candidate[term.getKey()]));
                 }
                 if (total.compareTo(row.upper()) > 0) {
@@ -151,10 +152,11 @@ final class CountVectorPartition implements CountContinuation {
             }
             if (bin == bins.size() - 1) {
                 var target = currentBin();
-                for (int g = 0; g < groups.size(); g++) { budget.check(); candidate[target.variables[g]] = lower[target.variables[g]].add(remaining[g]); }
+                for (int g = 0; g < groups.size(); g++) { budget.charge(1); candidate[target.variables[g]] = lower[target.variables[g]].add(remaining[g]); }
                 verifying = true; return false;
             }
             if (choices == null) {
+                budget.charge(1);
                 residualKey = bin > 0 ? residualKey() : null;
                 if (residualKey != null && rejectedResiduals.contains(residualKey)) {
                     budget.note("count_vector_residual", "exact_conflict_reused; bin=" + bin);
@@ -224,7 +226,7 @@ final class CountVectorPartition implements CountContinuation {
             closeBin();
             var target = currentBin();
             for (int i = 0; i < order.length; i++) {
-                budget.check(); int g = groupAt(i);
+                budget.charge(1); int g = groupAt(i);
                 if (found[i].signum() < 0 || found[i].compareTo(remaining[g]) > 0) throw new IllegalStateException("Allocation outside multiplicity");
                 candidate[target.variables[g]] = lower[target.variables[g]].add(found[i]); remaining[g] = remaining[g].subtract(found[i]);
             }
@@ -239,11 +241,11 @@ final class CountVectorPartition implements CountContinuation {
     private void beginBin() {
         projected = new ArrayList<>(); var target = currentBin();
         var lo = new BigInteger[order.length]; var hi = new BigInteger[order.length]; Arrays.fill(lo, BigInteger.ZERO);
-        for (int i = 0; i < order.length; i++) { budget.check(); hi[i] = remaining[groupAt(i)]; }
+        for (int i = 0; i < order.length; i++) { budget.charge(1); hi[i] = remaining[groupAt(i)]; }
         for (int d = 0; d < dimensions.size(); d++) for (int sign = 1; sign >= -1; sign -= 2) {
             var terms = new TreeMap<Integer, BigInteger>();
             for (int i = 0; i < order.length; i++) {
-                budget.check(); var a = dimensions.get(d).get(groupAt(i)); terms.put(i, sign > 0 ? a : a.negate());
+                budget.charge(1); var a = dimensions.get(d).get(groupAt(i)); terms.put(i, sign > 0 ? a : a.negate());
             }
             projected.add(new ExactLinearProgram.Constraint(terms, sign > 0 ? target.target[d] : target.target[d].negate()));
         }
@@ -310,7 +312,7 @@ final class CountVectorPartition implements CountContinuation {
         // coordinates and their unused aliases stay at the lower bound.
         if (candidate == null) candidate = lower.clone();
         remaining = new BigInteger[groups.size()];
-        for (int g = 0; g < groups.size(); g++) { budget.check(); remaining[g] = groups.get(g).capacity; }
+        for (int g = 0; g < groups.size(); g++) { budget.charge(1); remaining[g] = groups.get(g).capacity; }
         bin = 0; verifying = false; verified = 0;
         residualKey = null;
     }

@@ -77,7 +77,7 @@ final class PlanPreference<K> {
         private void scan(PlanningBudget budget) {
             do {
                 if (keys.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = keys.next();
                     var summary = fold.summary();
                     var base = summary.required(key);
@@ -162,7 +162,7 @@ final class PlanPreference<K> {
                 if (group > 0 && (ports.get(0).contains(key) || group == 2 && ports.get(1).contains(key))) {
                     budget.wordOperations(0, 1);
                 } else {
-                    budget.check();
+                    budget.charge(1);
                     var delta = choice.summary().delta(key);
                     var net = delta.multiply(runs);
                     var prefix = runs.signum() == 0 ? BigInteger.ZERO : choice.summary().required(key)
@@ -195,14 +195,14 @@ final class PlanPreference<K> {
                 counts = counting.result().values().iterator();
             }
             while (counts.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 total = total.add(counts.next());
                 if (budget.yieldRequested()) return false;
             }
             while (group < 2 * ports.size()) {
                 if (keys == null) keys = ports.get(group - ports.size()).iterator();
                 if (!keys.hasNext()) { keys = null; group++; continue; }
-                budget.check();
+                budget.charge(1);
                 var key = keys.next();
                 var delta = choice.summary().delta(key);
                 put(consumed, key, delta.multiply(runs).negate().max(BigInteger.ZERO));
@@ -265,6 +265,10 @@ final class PlanPreference<K> {
         @Override void observe(K key, BigInteger value, boolean reverse, int order) {
             smaller |= order < 0;
             larger |= order > 0;
+        }
+
+        @Override boolean omitReverse(Map<K, ? extends Number> other, int unseen) {
+            return unseen == 0 || smaller && larger;
         }
     }
 

@@ -26,7 +26,7 @@ public final class CountPackingCompletionTest {
             check(budget.searchWork() > start, "Visitor paid no search work");
             if (!complete) {
                 long transferred = budget.searchWork();
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 check(budget.searchWork() == transferred, "Compilation debited search");
                 complete = visit(search, budget, fixture);
                 check(budget.searchWork() > transferred, "Handoff reset work or stalled search");
@@ -37,7 +37,7 @@ public final class CountPackingCompletionTest {
                 long remaining = budget.remainingWork();
                 check(remaining > 0, "Two visits consumed the entire request");
                 budget.charge(remaining - 1);
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 check(budget.remainingWork() == 1, "Compilation changed the available work");
                 budget.cancel();
                 try { search.step(); throw new AssertionError("Cancelled packing search continued"); }

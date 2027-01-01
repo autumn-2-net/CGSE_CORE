@@ -60,7 +60,7 @@ final class CountLatticeRepair implements AutoCloseable {
         int n = lower.length;
         base = new BigInteger[n];
         for (int i = 0; i < n; i++) {
-            budget.check();
+            budget.charge(1);
             base[i] = seed[i].floor().max(lower[i]).min(upper[i]);
         }
 
@@ -69,7 +69,7 @@ final class CountLatticeRepair implements AutoCloseable {
         // When the next row has no pivot entry its own support suffices.
         CountLatticeStructure.Equation x = null, y = null;
         for (var row : equations) {
-            budget.check();
+            budget.charge(1);
             if (x == null) {
                 first = pivot(row, seed);
                 if (first >= 0) x = row;
@@ -96,7 +96,7 @@ final class CountLatticeRepair implements AutoCloseable {
         var l = new ArrayList<Integer>();
         var r = new ArrayList<Integer>();
         for (int i = 0; i < n; i++) {
-            budget.check();
+            budget.charge(1);
             if (i == first || i == second) continue;
             a[i] = at(x, i).multiply(at(y, second)).subtract(at(y, i).multiply(at(x, second)));
             b[i] = at(y, i).multiply(at(x, first)).subtract(at(x, i).multiply(at(y, first)));
@@ -122,7 +122,7 @@ final class CountLatticeRepair implements AutoCloseable {
     private int pivot(CountLatticeStructure.Equation row, ExactRational[] point) {
         int best = -1;
         for (int i : row.terms().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (!lower[i].equals(upper[i]) && at(row, i).signum() != 0 &&
                     (best < 0 || point[best].integral() && !point[i].integral())) best = i;
         }
@@ -141,7 +141,7 @@ final class CountLatticeRepair implements AutoCloseable {
 
     private int consider(CountLatticeStructure.Equation x, CountLatticeStructure.Equation y,
                          ExactRational[] point, int best, int i) {
-        budget.check();
+        budget.charge(1);
         if (i == first || lower[i].equals(upper[i]) || best >= 0 &&
                 (!point[best].integral() || point[i].integral())) return best;
         return minor(x, y, i).signum() != 0 ? i : best;
@@ -177,7 +177,7 @@ final class CountLatticeRepair implements AutoCloseable {
         if (pivot(rowX, point) != first || secondPivot(rowX, rowY, point) != second) return false;
         for (int i = 0; i < base.length; i++) {
             if (i == first || i == second) continue;
-            budget.check();
+            budget.charge(1);
             if (!base[i].equals(point[i].floor().max(lower[i]).min(upper[i]))) return false;
         }
         return true;
@@ -201,7 +201,7 @@ final class CountLatticeRepair implements AutoCloseable {
             above = new long[ids.length];
             width = new long[ids.length];
             for (int k = 0; k < ids.length; k++) {
-                budget.check();
+                budget.charge(1);
                 int i = ids[k];
                 below[k] = distance(base[i], lower[i]);
                 above[k] = distance(upper[i], base[i]);
@@ -229,7 +229,7 @@ final class CountLatticeRepair implements AutoCloseable {
             }
             long prefix = 0;
             for (int k = 0; k < ids.length; k++) {
-                budget.check();
+                budget.charge(1);
                 if (prefix > 0 && edits[k] < width[k]) {
                     edits[k]++;
                     return fill(k, prefix - 1);
@@ -241,7 +241,7 @@ final class CountLatticeRepair implements AutoCloseable {
 
         private boolean fill(int length, long total) {
             for (int k = 0; k < length; k++) {
-                budget.check();
+                budget.charge(1);
                 edits[k] = Math.min(width[k], total);
                 total -= edits[k];
             }
@@ -251,7 +251,7 @@ final class CountLatticeRepair implements AutoCloseable {
         void emit(Side other) {
             sumA = sumB = BigInteger.ZERO;
             for (int k = 0; k < ids.length; k++) {
-                budget.check();
+                budget.charge(1);
                 if (edits[k] == 0) continue;
                 var delta = BigInteger.valueOf(shift(k, edits[k]));
                 sumA = sumA.add(a[ids[k]].multiply(delta));
@@ -273,7 +273,7 @@ final class CountLatticeRepair implements AutoCloseable {
 
         void apply(BigInteger[] values, long[] digits) {
             for (int k = 0; k < ids.length; k++) {
-                budget.check();
+                budget.charge(1);
                 int i = ids[k];
                 values[i] = base[i].add(BigInteger.valueOf(shift(k, digits[k])));
             }
@@ -289,7 +289,7 @@ final class CountLatticeRepair implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        budget.check();
+        budget.charge(1);
         var other = current == left ? right : left;
         if (match != null) {
             Entry next = match;

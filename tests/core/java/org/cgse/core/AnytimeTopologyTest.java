@@ -44,7 +44,7 @@ public final class AnytimeTopologyTest {
                 if (!grouped || next == focus) {
                     if (next == focus) owner.focus();
                     counts[(int) next.key()]++;
-                    budget.check();
+                    budget.charge(1);
                     continue;
                 }
                 if (!delayed) {
@@ -69,7 +69,7 @@ public final class AnytimeTopologyTest {
         var leaf = children.select();
         try (var child = leaf.begin()) {
             counts[(int) leaf.key()]++;
-            budget.check();
+            budget.charge(1);
         }
     }
 
@@ -97,7 +97,7 @@ public final class AnytimeTopologyTest {
             var task = worker.submit(() -> {
                 try (var receipt = route == null ? null : route.enter(PlanningBudget.WORK_SCALE);
                      var turn = leased.begin()) {
-                    budget.check();
+                    budget.charge(1);
                     started.countDown();
                     release.await();
                 }
@@ -116,7 +116,7 @@ public final class AnytimeTopologyTest {
                         var leaf = next == group ? children.select() : next;
                         try (var child = leaf == next ? null : leaf.begin()) {
                             counts[(int) leaf.key()]++;
-                            budget.check();
+                            budget.charge(1);
                         }
                     }
                 }
@@ -149,7 +149,7 @@ public final class AnytimeTopologyTest {
         var child = new AnytimeQueue(budget);
         child.add("child");
         try (var a = outer.select().begin(); var b = child.select().begin()) {
-            budget.check();
+            budget.charge(1);
             if (b.yielded()) throw new AssertionError("Wrapper changed the visit");
             owner.ready(false);
             if (!b.yielded() || budget.continueTurn()) throw new AssertionError("Child ignored parked ancestor");
@@ -190,7 +190,7 @@ public final class AnytimeTopologyTest {
                 descend(budget, wrappers, depth - 1);
             }
         } else {
-            budget.check();
+            budget.charge(1);
             if (budget.yieldRequested()) throw new AssertionError("Relay exhausted the leaf");
             budget.dispatch(1);
             if (!budget.yieldRequested()) throw new AssertionError("Scan not billed");

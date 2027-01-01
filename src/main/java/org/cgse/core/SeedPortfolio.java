@@ -179,8 +179,8 @@ final class SeedPortfolio<K> implements AutoCloseable {
     // Even a minimal loan can leave a choice of raw materials. Each
     // direct batch is checked in isolation against the actual inventory.
     private boolean directTrade() {
-        budget.check();
         if (best.status().executable() || !direct.hasNext()) return finish();
+        budget.charge(1);
         var recipe = direct.next();
         if (excluded.contains(recipe.id()) || recipe.inputs().containsKey(best.target())) return false;
         long yield = recipe.outputs().getOrDefault(best.target(), 0L);
@@ -205,7 +205,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
         // deficit funded. Do not copy an unrelated, potentially huge inventory
         // or allocate scratch before reserving its conservative upper bound.
         long keys = (long) mandatory.size() + 1;
-        for (var recipe : best.recipes().values()) { budget.check(); keys += recipe.inputs().size(); }
+        for (var recipe : best.recipes().values()) { budget.charge(1); keys += recipe.inputs().size(); }
         long bytes = 320L + 256L * keys + 128L * ((long) mandatory.size() + 1);
         if (!budget.tryReserve(bytes)) return;
         rescheduleCharge = bytes;
@@ -224,7 +224,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
     }
 
     private void fundRescheduleKey(K key, Map<K, BigInteger> held) {
-        budget.check();
+        budget.charge(1);
         if (held.containsKey(key)) return;
         BigInteger have = PlanningInventory.exactAmount(stock, key);
         boolean terminal = compiler.producers(key).isEmpty();
@@ -239,11 +239,11 @@ final class SeedPortfolio<K> implements AutoCloseable {
         // A verified terminal bill may replace artificial intermediate/cycle
         // seeds. This is a boundary preference, never a price between materials.
         for (K key : proposal.missingExact().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (!compiler.producers(key).isEmpty()) return false;
         }
         for (K key : best.missingExact().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (!compiler.producers(key).isEmpty()) return true;
         }
         return false;

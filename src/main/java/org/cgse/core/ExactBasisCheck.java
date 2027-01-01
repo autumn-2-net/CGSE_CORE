@@ -97,7 +97,7 @@ final class ExactBasisCheck implements AutoCloseable {
 
     private boolean charge() {
         if (advanced && budget.yieldRequested()) return false;
-        budget.check();
+        budget.charge(1);
         return advanced = true;
     }
 

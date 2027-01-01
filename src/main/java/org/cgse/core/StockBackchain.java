@@ -122,7 +122,7 @@ final class StockBackchain<K> implements AutoCloseable {
                 deferred = empty;
                 pass++;
             }
-            budget.check();
+            budget.charge(1);
             if (!advance()) return true;
         } while (budget.continueTurn());
         return false;

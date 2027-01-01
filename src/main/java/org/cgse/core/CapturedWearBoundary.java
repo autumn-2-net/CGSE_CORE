@@ -50,7 +50,7 @@ final class CapturedWearBoundary<K> implements AutoCloseable {
             match = null;
             return false;
         }
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (cycles != null) {
             if (cycles.hasNext()) {
                 if (family.accepts(cycles.next())) { done = true; return true; }

@@ -21,7 +21,7 @@ record CountMessageSplit(ExactLinearProgram.Constraint quotient,
         // depends on the size of the coefficients or on the order quantity.
         var magnitudes = new TreeSet<BigInteger>(Comparator.reverseOrder());
         for (var entry : terms.entrySet()) {
-            budget.check();
+            budget.charge(1);
             int i = entry.getKey();
             if (lower[i].equals(upper[i])) rhs = rhs.subtract(entry.getValue().multiply(lower[i]));
             else magnitudes.add(entry.getValue().abs());
@@ -113,14 +113,14 @@ record CountMessageSplit(ExactLinearProgram.Constraint quotient,
                                                         int range, PlanningBudget budget) {
         BigInteger gcd = BigInteger.ZERO;
         for (var a : terms.values()) {
-            budget.check();
+            budget.charge(1);
             gcd = gcd.gcd(a);
         }
         if (rhs.remainder(gcd).signum() != 0) return null;
         var room = BigInteger.valueOf(range);
         for (var entry : terms.entrySet()) {
             int i = entry.getKey();
-            budget.check();
+            budget.charge(1);
             var a = entry.getValue().divide(gcd);
             room = room.subtract(a.abs().multiply(upper[i].subtract(lower[i])));
             if (room.signum() < 0) return null;

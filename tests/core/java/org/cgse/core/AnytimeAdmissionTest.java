@@ -37,7 +37,7 @@ public final class AnytimeAdmissionTest {
             var ticket = queue.select();
             try (var turn = ticket.begin()) {
                 hits[(int) ticket.key()]++;
-                budget.check();
+                budget.charge(1);
             }
         }
         if (held) busy.release();
@@ -76,13 +76,13 @@ public final class AnytimeAdmissionTest {
         var other = queue.add("waiting");
         try (var turn = queue.select().begin()) { budget.charge(EXPENSIVE); }
         old.ready(false);
-        try (var turn = queue.select().begin()) { budget.check(); }
+        try (var turn = queue.select().begin()) { budget.charge(1); }
         old.ready(true);
         if (queue.select() != other) throw new AssertionError("Wake erased paid overshoot");
         try (var turn = other.begin()) {
             budget.charge(EXPENSIVE - 2);
             if (turn.yielded()) throw new AssertionError("Lost peer credit");
-            budget.check();
+            budget.charge(1);
             if (!turn.yielded()) throw new AssertionError("Extra historical credit");
         }
     }

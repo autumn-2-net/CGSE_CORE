@@ -103,12 +103,12 @@ final class CapturedInputAllocation<K> implements AutoCloseable {
             var counts = search.result();
             recover(counts);
         } else if (!built) {
-            if (resourceRows == null) budget.compilationCheck();
+            if (resourceRows == null) budget.compilationCharge(1);
             if (slot < recipe.inputs().size()) buildSlot();
             else {
                 if (resourceRows == null) resourceRows = resources.entrySet().iterator();
                 while (resourceRows.hasNext()) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var e = resourceRows.next();
                     rows.add(new ExactLinearProgram.Constraint(e.getValue(), available.apply(e.getKey())));
                     if (budget.yieldRequested()) return false;
@@ -153,12 +153,12 @@ final class CapturedInputAllocation<K> implements AutoCloseable {
 
     private void restoreSlots() {
         while (slots.size() < recipe.inputs().size()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             slots.add(new LinkedHashMap<>());
             if (budget.yieldRequested()) return;
         }
         while (recovered < point.length) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var variable = variables.get(recovered);
             slots.get(variable.slot()).put(variable.candidate(), point[recovered++]);
             if (budget.yieldRequested()) return;

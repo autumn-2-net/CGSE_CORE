@@ -127,7 +127,7 @@ public final class FractionalServiceTest {
                 while (slice.nextUncharged()) {
                     int paid = 0;
                     do {
-                        ledger.check();
+                        ledger.charge(1);
                         paid++;
                     } while (paid < 5 && !ledger.yieldRequested());
                     chunks.add(paid);

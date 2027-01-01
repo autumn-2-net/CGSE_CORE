@@ -46,7 +46,7 @@ sealed class CountScheduleInput<K> implements AutoCloseable permits RecipeCountM
                                            Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
         long ports = 0;
         for (var recipe : recipes) {
-            budget.check();
+            budget.charge(1);
             ports += recipe.inputs().size() + (long) recipe.outputs().size();
         }
         long bytes = fixedBytes(recipes.size(), goals.size(), ports);
@@ -54,7 +54,7 @@ sealed class CountScheduleInput<K> implements AutoCloseable permits RecipeCountM
         try {
             var keys = new LinkedHashSet<>(goals.keySet());
             for (var recipe : recipes) {
-                budget.check();
+                budget.charge(1);
                 keys.addAll(recipe.inputs().keySet());
                 keys.addAll(recipe.outputs().keySet());
             }

@@ -28,7 +28,7 @@ final class CapturedBindingChoice {
         try {
             var excluded = new HashSet<K>();
             if (mode == GraphMode.ACYCLIC) for (var output : recipe.outputs()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 excluded.add(output.what());
             }
             var paid = domain.payable(key -> excluded.contains(key) ? BigInteger.ZERO :
@@ -48,7 +48,7 @@ final class CapturedBindingChoice {
                 int index = -1, priority = -1;
                 BigInteger best = null, picked = null;
                 for (int i = 0; i < row.candidates().size(); i++) {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     var stack = row.candidates().get(i).stack();
                     K key = stack.what();
                     if (excluded.contains(key) || stack.amount() <= 0) continue;

@@ -45,7 +45,7 @@ final class CountStride implements AutoCloseable {
             List<BigInteger> upper = new ArrayList<>();
             int changed = 0;
             for (int i = 0; i < low.length; i++) {
-                budget.check();
+                budget.charge(1);
                 shift[i] = low[i].add(residue[i].subtract(low[i]).mod(step[i]));
                 if (shift[i].bitLength() > 1024 || high[i] != null && shift[i].compareTo(high[i]) > 0) return null;
                 BigInteger bound = high[i] == null ? null : high[i].subtract(shift[i]).divide(step[i]);
@@ -61,7 +61,7 @@ final class CountStride implements AutoCloseable {
                 Map<Integer, BigInteger> coefficients = new LinkedHashMap<>();
                 BigInteger rhs = row.upper();
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int i = term.getKey();
                     rhs = rhs.subtract(term.getValue().multiply(shift[i]));
                     if (coordinates[i] >= 0) {
@@ -104,7 +104,7 @@ final class CountStride implements AutoCloseable {
         if (values.length != lower.length) throw new IllegalArgumentException("Stride coordinate length mismatch");
         BigInteger[] result = shift.clone();
         for (int i = 0; i < result.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (coordinates[i] >= 0) result[i] = result[i].add(stride[i].multiply(values[coordinates[i]]));
         }
         return result;
@@ -113,7 +113,7 @@ final class CountStride implements AutoCloseable {
     CountMapping substitution() {
         var expressions = new ArrayList<CountMapping.Expression>();
         for (int i = 0; i < shift.length; i++) {
-            budget.check();
+            budget.charge(1);
             expressions.add(new CountMapping.Expression(coordinates[i] < 0 ? Map.of() : Map.of(coordinates[i], stride[i]), shift[i]));
         }
         return new CountMapping(expressions);

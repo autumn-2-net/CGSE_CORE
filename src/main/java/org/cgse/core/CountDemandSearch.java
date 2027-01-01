@@ -275,7 +275,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
 
     private boolean resetDeficits() {
         while (resetRow < deficits.length) {
-            budget.check();
+            budget.charge(1);
             int row = resetRow++;
             deficits[row] = model.constraints.get(row).upper().negate();
             if (deficits[row].signum() > 0) { queued.set(row); pending.addLast(row); }
@@ -288,11 +288,11 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private boolean sweep() {
         do {
             if (applying == null) {
-                budget.check();
                 if (pending.isEmpty()) {
                     scheduleCounts();
                     return false;
                 }
+                budget.charge(1);
                 int row = pending.removeFirst();
                 queued.clear(row);
                 if (deficits[row].signum() <= 0) continue;
@@ -401,10 +401,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
         startupMemory = bytes;
         startupSeeds = new LinkedHashMap<>(seeds);
         for (var loan : candidate.startupLoans.entrySet()) {
-            budget.check();
+            budget.charge(1);
             int row = -1;
             for (int i = 0; i < model.rowKeys.size(); i++) {
-                budget.check(); if (model.rowKeys.get(i).equals(loan.getKey())) { row = i; break; }
+                budget.charge(1); if (model.rowKeys.get(i).equals(loan.getKey())) { row = i; break; }
             }
             if (row < 0) { restoreStartup(); return false; }
             long value = Math.max(startupSeeds.getOrDefault(loan.getKey(), 0L), loan.getValue());
@@ -446,7 +446,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
             var row = model.constraints.get(i);
             BigInteger deficit = row.upper().negate();
             for (var term : row.terms().entrySet()) {
-                budget.check(); deficit = deficit.add(term.getValue().multiply(counts[term.getKey()]));
+                budget.charge(1); deficit = deficit.add(term.getValue().multiply(counts[term.getKey()]));
             }
             deficits[i] = deficit;
             if (deficit.signum() > 0) { pending.addLast(i); queued.set(i); }
@@ -497,7 +497,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
         }
         // Validate original rows even if optional propagation stopped early.
         do {
-            budget.check();
             if (lowerRow == model.constraints.size()) {
                 if (validatingProposal) validatingProposal = false;
                 else {
@@ -508,6 +507,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 scheduleCheckedCounts();
                 return false;
             }
+            budget.charge(1);
             var row = model.constraints.get(lowerRow);
             if (lowerTerms == null) {
                 lowerTerms = row.terms().entrySet().iterator();
@@ -568,13 +568,13 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (parent == null) return true;
         int paid = 0;
         for (int i = 0; i < parent.rowKeys.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var needed = existingBill.get(parent.rowKeys.get(i));
             if (needed == null) continue;
             var row = parent.constraints.get(i);
             var amount = row.upper().negate();
             for (var entry : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 amount = CountBounds.addProduct(amount, entry.getValue(), counts[entry.getKey()]);
             }
             if (amount.compareTo(needed) > 0) return false;

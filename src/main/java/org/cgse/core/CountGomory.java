@@ -96,7 +96,7 @@ final class CountGomory implements CountSeparation.Generator {
     private boolean pay() {
         if (served && budget.yieldRequested()) return false;
         served = true;
-        budget.check();
+        budget.charge(1);
         return true;
     }
 
@@ -180,7 +180,7 @@ final class CountGomory implements CountSeparation.Generator {
         var sum = new TreeMap<Integer, BigInteger>();
         BigInteger bound = BigInteger.ZERO;
         for (int i = contributing.nextSetBit(0); i >= 0; i = contributing.nextSetBit(i + 1)) {
-            budget.check();
+            budget.charge(1);
             var value = fractions[i];
             var row = basis.constraints.get(i);
             var weight = value.numerator().multiply(divisor.divide(value.denominator()));
@@ -192,12 +192,12 @@ final class CountGomory implements CountSeparation.Generator {
                 sum.merge(term.getKey(), term.getValue().multiply(weight), BigInteger::add);
             }
         }
-        var result = CountMirCuts.tableau(active, weights, sum, bound, divisor, budget::check);
+        var result = CountMirCuts.tableau(active, weights, sum, bound, divisor, () -> budget.charge(1));
         var kind = CountProof.RoundingKind.TABLEAU;
         if (result == null) {
             var terms = new ExactLinearProgram.RowBuilder();
             for (var term : sum.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var value = IntegerBounds.floor(term.getValue(), divisor);
                 if (value.signum() != 0) terms.add(term.getKey(), value);
             }
@@ -206,14 +206,14 @@ final class CountGomory implements CountSeparation.Generator {
         }
         var activity = ExactRational.ZERO;
         for (var term : result.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             activity = activity.add(point[term.getKey()].multiply(ExactRational.of(term.getValue())));
         }
         if (activity.compareTo(ExactRational.of(result.upper())) <= 0) return null;
         var axioms = new ArrayList<CountProof.Row>();
-        for (var source : active) { budget.check(); axioms.add(CountProof.row(source)); }
+        for (var source : active) { budget.charge(1); axioms.add(CountProof.row(source)); }
         for (int i = 0; i < basis.variables; i++) {
-            budget.check();
+            budget.charge(1);
             axioms.add(new CountProof.Row(Map.of(i, BigInteger.ONE.negate()), BigInteger.ZERO));
             weights.add(BigInteger.ZERO);
         }

@@ -117,7 +117,7 @@ final class CountReduction implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        budget.check();
+        budget.checkpoint();
         if (compiled) {
             if (!strengthening && !capacityStrengthening) {
                 complete = true;
@@ -164,7 +164,7 @@ final class CountReduction implements AutoCloseable {
                     // These unit cuts were verified before the optional
                     // storage/propagation attempt. Keep their endpoints.
                     for (var row : extra) {
-                        budget.check();
+                        budget.charge(1);
                         if (row.terms().size() != 1) continue;
                         var term = row.terms().entrySet().iterator().next();
                         int i = term.getKey();
@@ -197,7 +197,7 @@ final class CountReduction implements AutoCloseable {
                 var tightenedLower = residues.lower();
                 var tightenedUpper = residues.upper();
                 for (int i = 0; i < root.length; i++) {
-                    budget.check();
+                    budget.charge(1);
                     sourceLower[i] = tightenedLower[i];
                     sourceUpper[i] = tightenedUpper[i];
                     if (sourceLower[i].equals(sourceUpper[i])) {
@@ -250,6 +250,7 @@ final class CountReduction implements AutoCloseable {
             finish();
             return false;
         }
+        budget.charge(1);
         var row = normalize(project(source.get(cursor++)));
         if (row.terms().isEmpty() && row.upper().signum() >= 0) return false;
         var identity = row.key();
@@ -287,7 +288,7 @@ final class CountReduction implements AutoCloseable {
         // Splice exactly the moved aliases into the retained class.
         int last = remove;
         for (int i = remove; i >= 0; i = nextAlias[i]) {
-            budget.check();
+            budget.charge(1);
             offset[i] = offset[i].add(shift.multiply(factor[i]));
             factor[i] = factor[i].multiply(direction);
             root[i] = keep;
@@ -306,7 +307,7 @@ final class CountReduction implements AutoCloseable {
         // existing wide-domain path.
         if (multiplier.abs().equals(BigInteger.ONE)) return true;
         for (int i = remove; i >= 0; i = nextAlias[i]) {
-            budget.check();
+            budget.charge(1);
             if (factor[i].bitLength() + multiplier.bitLength() > 256 ||
                     offset[i].add(shift.multiply(factor[i])).bitLength() > Math.max(256, sourceLower[i].bitLength() + 32))
                 return false;
@@ -323,7 +324,7 @@ final class CountReduction implements AutoCloseable {
         long bytes = 512L + 48L * source.size();
         boolean coupled = false;
         for (var row : source) {
-            budget.check();
+            budget.charge(1);
             if (row.terms().size() >= 2) {
                 coupled = true;
                 bytes += 512L + 288L * row.terms().size();
@@ -380,7 +381,7 @@ final class CountReduction implements AutoCloseable {
             var losses = new LinkedHashMap<Integer, BigInteger>();
             var limit = row.upper();
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (term.getValue().signum() < 0) losses.put(term.getKey(), term.getValue());
                 else limit = limit.subtract(term.getValue().multiply(sourceLower[term.getKey()]));
             }
@@ -406,7 +407,7 @@ final class CountReduction implements AutoCloseable {
 
         private void include(List<Integer> postings, BitSet result) {
             if (postings != null) for (int id : postings) {
-                budget.check();
+                budget.charge(1);
                 result.set(id);
             }
         }
@@ -416,7 +417,7 @@ final class CountReduction implements AutoCloseable {
             relevant.clear();
             var row = needs.get(first);
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int k = term.getKey();
                 if (term.getValue().signum() > 0) include(negative.get(k), neighbours);
                 else {
@@ -449,7 +450,7 @@ final class CountReduction implements AutoCloseable {
             if (!exact && !local) return;
             Map<Integer, BigInteger> sum = new LinkedHashMap<>(x.terms());
             for (var term : y.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 sum.merge(term.getKey(), term.getValue(), BigInteger::add);
             }
             var bound = x.upper().add(y.upper());
@@ -471,7 +472,7 @@ final class CountReduction implements AutoCloseable {
         private void weighted(ExactLinearProgram.Constraint a, ExactLinearProgram.Constraint b) {
             BigInteger firstScale = BigInteger.ONE, secondScale = BigInteger.ONE;
             for (var term : a.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var other = b.terms().get(term.getKey());
                 if (other == null || other.signum() == term.getValue().signum() || other.abs().equals(term.getValue().abs())) continue;
                 var gcd = other.gcd(term.getValue());
@@ -488,11 +489,11 @@ final class CountReduction implements AutoCloseable {
                 var secondFactor = variant == 0 ? BigInteger.ONE : secondScale;
                 Map<Integer, BigInteger> terms = new LinkedHashMap<>();
                 for (var term : a.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     terms.put(term.getKey(), term.getValue().multiply(firstFactor));
                 }
                 for (var term : b.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     terms.merge(term.getKey(), term.getValue().multiply(secondFactor), BigInteger::add);
                 }
                 BigInteger bound = a.upper().multiply(firstFactor).add(b.upper().multiply(secondFactor));
@@ -502,7 +503,7 @@ final class CountReduction implements AutoCloseable {
                     int cancelled = 0;
                     boolean matches = true;
                     for (var term : cap.terms().entrySet()) {
-                        budget.check();
+                        budget.charge(1);
                         BigInteger value = terms.getOrDefault(term.getKey(), BigInteger.ZERO);
                         if (value.signum() >= 0) continue;
                         cancelled++;
@@ -518,7 +519,7 @@ final class CountReduction implements AutoCloseable {
                     BigInteger gcd = numerator.gcd(denominator), multiply = denominator.divide(gcd), add = numerator.divide(gcd);
                     terms.replaceAll((id, value) -> value.multiply(multiply));
                     for (var term : cap.terms().entrySet()) {
-                        budget.check();
+                        budget.charge(1);
                         terms.merge(term.getKey(), term.getValue().multiply(add), BigInteger::add);
                     }
                     terms.values().removeIf(v -> v.signum() == 0);
@@ -572,7 +573,7 @@ final class CountReduction implements AutoCloseable {
             Map<Integer, BigInteger> minimums = new LinkedHashMap<>();
             BigInteger minimum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 int id = term.getKey(), partner = partners[id];
                 if (partner >= 0) {
                     int group = Math.min(id, partner);
@@ -604,11 +605,11 @@ final class CountReduction implements AutoCloseable {
             for (int i = relevant.nextSetBit(0); i >= 0; i = relevant.nextSetBit(i + 1)) {
                 var cap = capacities.get(i);
                 if (!cap.upper().equals(BigInteger.ONE) || !cap.terms().values().stream().allMatch(BigInteger.ONE::equals)) continue;
-                budget.check();
+                budget.charge(1);
                 if (cap.terms().size() >= need.terms().size() || !need.terms().keySet().containsAll(cap.terms().keySet())) continue;
                 used.add(cap);
                 for (int id : cap.terms().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     total.merge(id, BigInteger.ONE, BigInteger::add);
                 }
             }
@@ -622,7 +623,7 @@ final class CountReduction implements AutoCloseable {
             // bound. Complete the uneven cover with those proved bounds, not
             // an assumed at-most-one row for every uncovered coordinate.
             if (!uniform) for (int id : need.terms().keySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger missing = factor.subtract(total.getOrDefault(id, BigInteger.ZERO));
                 if (missing.signum() == 0) continue;
                 if (sourceUpper[id] == null) {
@@ -656,7 +657,7 @@ final class CountReduction implements AutoCloseable {
             if (row.upper().signum() < 0 && row.terms().values().stream().allMatch(v -> v.signum() < 0)) {
                 conservedUpper = conservedUpper.add(row.upper());
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int id = term.getKey();
                     conserved[id] = conserved[id].add(term.getValue());
                 }
@@ -674,7 +675,7 @@ final class CountReduction implements AutoCloseable {
         private void finishPairs() {
             BigInteger minimum = BigInteger.ZERO;
             for (int i = 0; i < root.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (root[i] < 0 || partners[i] >= 0 && partners[i] < i) continue;
                 if (partners[i] >= 0) minimum = minimum.add(conserved[i].min(conserved[partners[i]]).min(BigInteger.ZERO));
                 else if (conserved[i].signum() != 0) {
@@ -684,7 +685,7 @@ final class CountReduction implements AutoCloseable {
             }
             if (!minimum.equals(conservedUpper)) return;
             for (int i = 0; i < root.length; i++) if (partners[i] > i && conserved[i].min(conserved[partners[i]]).signum() < 0) {
-                budget.check();
+                budget.charge(1);
                 if (retain(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate(), partners[i], BigInteger.ONE.negate()),
                         BigInteger.ONE.negate()))) saturatedPairs++;
             }
@@ -701,7 +702,7 @@ final class CountReduction implements AutoCloseable {
         // Every alias uses this same representative; its constant offset is
         // retained when the shared representative becomes zero.
         for (int i = id; i >= 0; i = nextAlias[i]) {
-            budget.check();
+            budget.charge(1);
             root[i] = -1;
         }
         int partner = partners[id];
@@ -714,7 +715,7 @@ final class CountReduction implements AutoCloseable {
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         BigInteger rhs = row.upper();
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             rhs = rhs.subtract(term.getValue().multiply(offset[id]));
             if (root[id] >= 0) terms.merge(root[id], term.getValue().multiply(factor[id]), BigInteger::add);
@@ -810,7 +811,7 @@ final class CountReduction implements AutoCloseable {
     CountMapping substitution() {
         var expressions = new ArrayList<CountMapping.Expression>();
         for (int i = 0; i < root.length; i++) {
-            budget.check();
+            budget.charge(1);
             expressions.add(new CountMapping.Expression(root[i] < 0 ? Map.of() :
                     Map.of(Arrays.binarySearch(representatives, root[i]), factor[i]), offset[i]));
         }
@@ -837,8 +838,20 @@ final class CountReduction implements AutoCloseable {
         return result;
     }
 
-    boolean sameCoordinates(CountReduction other) {
-        return other != null && Arrays.equals(root, other.root) && Arrays.equals(factor, other.factor) && Arrays.equals(offset, other.offset);
+    /** Branch sharing requires identical substitutions and bounds, including unbounded columns. */
+    boolean sameDomain(CountReduction other, PlanningBudget account) {
+        if (this == other) return true;
+        if (other == null || root.length != other.root.length || lower.length != other.lower.length) return false;
+        for (int i = 0; i < root.length; i++) {
+            account.charge(1);
+            if (root[i] != other.root[i] || !factor[i].equals(other.factor[i]) ||
+                    !offset[i].equals(other.offset[i])) return false;
+        }
+        for (int i = 0; i < lower.length; i++) {
+            account.charge(1);
+            if (!lower[i].equals(other.lower[i]) || !java.util.Objects.equals(upper[i], other.upper[i])) return false;
+        }
+        return true;
     }
 
     record Coordinates(List<Integer> roots, List<BigInteger> factors, List<BigInteger> offsets) {}

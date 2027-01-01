@@ -31,7 +31,7 @@ public final class BatchCoverSearchTest {
             search.add(a, c);
             search.add(b, d);
             while (true) {
-                budget.check();
+                budget.charge(1);
                 if (search.step()) break;
                 if (search.complete()) throw new AssertionError("Premature optimum");
             }
@@ -90,7 +90,7 @@ public final class BatchCoverSearchTest {
             if (search.step() || search.complete()) throw new AssertionError("Expected a pending cover");
             budget.cancel();
             try {
-                budget.check();
+                budget.charge(1);
                 search.step();
                 throw new AssertionError("Ignored cancellation");
             } catch (CancellationException expected) {
@@ -122,7 +122,7 @@ public final class BatchCoverSearchTest {
                 for (int i = 0; i < n; i++)
                     minimum[d] = Math.min(minimum[d], cost[i] + minimum[Math.max(0, d - lot[i])]);
             }
-            do { budget.check(); } while (!search.step());
+            do { budget.charge(1); } while (!search.step());
             long made = 0, paid = 0;
             for (int i = 0; i < n; i++) {
                 int count = search.count(i).intValueExact();
@@ -150,7 +150,7 @@ public final class BatchCoverSearchTest {
             search.add(c, c);
             int visits = 0;
             while (true) {
-                budget.check();
+                budget.charge(1);
                 if (search.step()) break;
                 if (++visits == 4 && cancel) budget.cancel();
             }

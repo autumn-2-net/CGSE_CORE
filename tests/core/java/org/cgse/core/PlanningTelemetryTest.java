@@ -35,10 +35,10 @@ public final class PlanningTelemetryTest {
         var slow = new FutureTask<Void>(() -> {
             try (var scope = b.work(PlanningBudget.Phase.VERIFY)) {
                 long work = b.threadTicks(), time = System.nanoTime();
-                b.check();
+                b.charge(1);
                 pause.set(true);
                 first.finish(CandidateOutcome.ACCEPTED);
-                b.check();
+                b.charge(1);
                 first.visit(work, time);
             }
             return null;
@@ -48,7 +48,7 @@ public final class PlanningTelemetryTest {
             if (!entered.await(5, TimeUnit.SECONDS)) throw new AssertionError("missing acceptance report");
             if (b.candidates().firstVerifiedSearchWork() != 1) throw new AssertionError("late first acceptance");
             try (var scope = b.work(PlanningBudget.Phase.VERIFY)) {
-                b.check();
+                b.charge(1);
                 second.finish(CandidateOutcome.ACCEPTED);
                 second.finish(CandidateOutcome.ABANDONED);
             }

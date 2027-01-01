@@ -41,7 +41,7 @@ public final class AnytimeGroupServiceTest {
             wrappers[i] = layer.select().begin();
         }
         try (var leaf = queue.select().begin()) {
-            do budget.check(); while (!leaf.yielded());
+            do budget.charge(1); while (!leaf.yielded());
         } finally {
             for (int i = depth - 1; i >= 0; i--) wrappers[i].close();
         }
@@ -81,7 +81,7 @@ public final class AnytimeGroupServiceTest {
                     var queue = children[view == null ? 0 : (int) view.key()];
                     if (!externalFocus) owner.focus();
                     do {
-                        try (var child = queue.select().begin()) { budget.check(); }
+                        try (var child = queue.select().begin()) { budget.charge(1); }
                     } while (!owner.yielded() && budget.searchWork() < TOTAL);
                 }
             }

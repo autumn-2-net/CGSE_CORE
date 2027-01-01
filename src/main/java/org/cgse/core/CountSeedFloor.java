@@ -66,7 +66,7 @@ final class CountSeedFloor<K> implements AutoCloseable {
         int size = model != null ? model.rowKeys.size() : returned.size();
         if (memory == 0 && !reserve(512L + size / 4)) return true;
         for (int i = 0; i < 64; i++) {
-            budget.check();
+            budget.charge(1);
             if (inputs != null && inputs.hasNext()) {
                 K input = inputs.next();
                 // Match the actual startup check. Manufactured and emitted

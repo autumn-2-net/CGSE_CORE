@@ -70,7 +70,7 @@ final class CountLpLearning {
                     if (structure != null && structure.matches(rows, lower.length)) structureHits++;
                     else {
                         clearStructure();
-                        structure = CountLpStructure.create(rows, lower.length, budget, helper::check);
+                        structure = CountLpStructure.create(rows, lower.length, budget, () -> budget.charge(1));
                         if (structure != null) prepared++;
                     }
                 } else clearStructure();
@@ -342,7 +342,7 @@ final class CountLpLearning {
 
         Result advance(Session owner) {
             while (point != null && variable < point.length) {
-                check();
+                budget.charge(1);
                 int i = variable++, column = problem.matrix().map()[i];
                 var low = problem.low()[i];
                 double offset = column < 0 ? 0 : proposal.point()[column];
@@ -359,7 +359,7 @@ final class CountLpLearning {
                 if (budget.workerYieldRequested()) return null;
             }
             while (dual < source.size()) {
-                check();
+                budget.charge(1);
                 double value = proposal.dual()[dual++];
                 if (value > 0 && Double.isFinite(value)) {
                     maximum = Math.max(maximum, value);
@@ -398,7 +398,7 @@ final class CountLpLearning {
 
         private boolean propose(int bits) {
             while (row < source.size()) {
-                check();
+                budget.charge(1);
                 double value = proposal.dual()[row];
                 int parent = source.get(row++);
                 if (bits != 0) merge(parent, weight(value, maximum, bits));
@@ -418,7 +418,7 @@ final class CountLpLearning {
             if (bits == 0) {
                 if (rational == null) rational = fractions.entrySet().iterator();
                 while (rational.hasNext()) {
-                    check();
+                    budget.charge(1);
                     var entry = rational.next();
                     var fraction = entry.getValue();
                     integer(denominator.bitLength());
@@ -440,7 +440,7 @@ final class CountLpLearning {
         double remainder = value;
         long p0 = 0, p1 = 1, q0 = 1, q1 = 0;
         for (int step = 0; step < 32; step++) {
-            check();
+            budget.charge(1);
             double whole = Math.floor(remainder);
             if (!Double.isFinite(whole) || whole > 1e9) return null;
             long part = (long) whole;
@@ -499,7 +499,7 @@ final class CountLpLearning {
                 switch (pass) {
                     case SUM -> {
                         if (entries.hasNext()) {
-                            check();
+                            budget.charge(1);
                             var term = entries.next();
                             terms.merge(term.getKey(), multiply(term.getValue(), factor), CountLpLearning.this::add);
                         } else if (parents.hasNext()) {
@@ -536,7 +536,7 @@ final class CountLpLearning {
                     }
                     case MINIMUM -> {
                         if (entries.hasNext()) {
-                            check();
+                            budget.charge(1);
                             var term = entries.next();
                             var endpoint = (term.getValue().signum() > 0 ? problem.low() : problem.high())[term.getKey()];
                             if (endpoint.signum() != 0)
@@ -549,7 +549,7 @@ final class CountLpLearning {
                     }
                     case USEFUL -> {
                         if (!useful && entries.hasNext()) {
-                            check();
+                            budget.charge(1);
                             var term = entries.next();
                             int id = term.getKey();
                             var low = problem.low()[id];
@@ -567,7 +567,7 @@ final class CountLpLearning {
                             cut = new Cut(consequence, weights, divisor);
                             return true;
                         }
-                        check();
+                        budget.charge(1);
                         if (consequence.equals(problem.rows().get(duplicate++))) return true;
                     }
                 }
@@ -597,8 +597,5 @@ final class CountLpLearning {
         budget.operation(PlanningBudget.Operation.INTEGER, bits);
     }
 
-    private void check() {
-        budget.check();
-    }
 
 }

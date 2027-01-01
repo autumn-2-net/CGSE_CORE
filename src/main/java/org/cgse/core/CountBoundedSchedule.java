@@ -109,7 +109,7 @@ final class CountBoundedSchedule<K> implements AutoCloseable {
             var recipe = model.recipes.get(active[cursor]);
             if (edges == null) edges = (inputs ? recipe.inputs() : recipe.outputs()).entrySet().iterator();
             while (edges.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var edge = edges.next();
                 K key = edge.getKey();
                 long value = edge.getValue();
@@ -258,7 +258,7 @@ final class CountBoundedSchedule<K> implements AutoCloseable {
             if (selected < 0) throw new IllegalStateException("Empty SAT schedule step");
             var recipe = model.recipes.get(active[selected]);
             for (var input : recipe.inputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!model.external.contains(input.getKey()) &&
                         held.getOrDefault(input.getKey(), BigInteger.ZERO).compareTo(BigInteger.valueOf(input.getValue())) < 0)
                     throw new IllegalStateException("Unavailable SAT schedule input");

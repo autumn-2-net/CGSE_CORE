@@ -56,7 +56,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
     }
 
     @Override PlanStep advance() {
-        budget.check();
+        budget.checkpoint();
         switch (stage) {
             case COUNT -> {
                 if (counts == null) {
@@ -78,6 +78,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
             }
             case INDEX -> {
                 if (ids.hasNext()) {
+                    budget.charge(1);
                     String id = ids.next();
                     var recipe = Objects.requireNonNull(recipes.get(id));
                     reserve(320L * (recipe.inputs().size() + (long) recipe.outputs().size()));
@@ -97,12 +98,13 @@ final class PlanSourceCycles<K> extends PlanTransform {
                 stage = Stage.PROVIDERS;
             }
             case PROVIDERS -> {
+                budget.charge(1);
                 int group = topology.position(cursor);
                 var recipe = used.get(cursor);
                 if (ordered[group] != 0) cyclic.set(group);
                 ordered[group] = cursor + 1;
                 for (K key : recipe.executionOutputs().keySet()) {
-                    budget.check();
+                    budget.charge(1);
                     first.merge(key, group, Math::min);
                 }
                 if (++cursor == used.size()) {
@@ -111,11 +113,12 @@ final class PlanSourceCycles<K> extends PlanTransform {
                 }
             }
             case EDGES -> {
+                budget.charge(1);
                 int group = topology.position(cursor);
                 var recipe = used.get(cursor);
                 if (recipe.batchSensitiveInputs()) blocked.set(group);
                 for (var input : recipe.inputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = input.getKey();
                     maximum.merge(key, input.getValue(), Math::max);
                     if (input.getValue() <= recipe.reusableInputs().getOrDefault(key, 0L)) continue;
@@ -132,6 +135,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
                 }
             }
             case SELECT -> {
+                budget.charge(1);
                 int group = topology.position(cursor);
                 if (cyclic.get(group)) {
                     if (blocked.get(group)) compact = false;
@@ -159,6 +163,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
                     keys = before.required().keySet().iterator();
                 }
                 if (keys.hasNext()) {
+                    budget.charge(1);
                     K key = keys.next();
                     BigInteger required = before.required(key);
                     if (required.bitLength() > 63) return original;
@@ -186,6 +191,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
             }
             case DAG -> {
                 if (cursor < ordered.length) {
+                    budget.charge(1);
                     var id = used.get(ordered[cursor++] - 1).id();
                     if (!lifted.contains(id)) {
                         BigInteger n = counts.get(id);
@@ -211,6 +217,7 @@ final class PlanSourceCycles<K> extends PlanTransform {
                     keys = before.delta().keySet().iterator();
                 }
                 if (!keys.hasNext()) return candidate;
+                budget.charge(1);
                 if (!fits(keys.next())) {
                     if (!compact || suffix.isEmpty()) return original;
                     compact = false;

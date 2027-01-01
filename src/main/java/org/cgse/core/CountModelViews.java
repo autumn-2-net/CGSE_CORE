@@ -331,7 +331,7 @@ final class CountModelViews implements AutoCloseable {
         BigInteger bound = row.upper(), maximum = BigInteger.ZERO;
         boolean finite = true;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             BigInteger a = term.getValue();
             if (a.signum() == 0) { material = false; continue; }
@@ -353,7 +353,7 @@ final class CountModelViews implements AutoCloseable {
             // capping a coefficient at gap, preserving EVERY integer solution.
             // This is not an objective-based or tolerance-based reduction.
             for (var term : terms.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger a = term.getValue();
                 if (a.abs().compareTo(gap) <= 0) continue;
                 material = false;
@@ -530,7 +530,7 @@ final class CountModelViews implements AutoCloseable {
                 pending.next = at;
                 if (at != first && budget.yieldRequested()) return false;
             }
-            budget.check();
+            budget.charge(1);
             int i = delta ? source.rootColumn(after + at) : at;
             BigInteger l, h;
             if (view.substitution == null) {
@@ -631,7 +631,7 @@ final class CountModelViews implements AutoCloseable {
         }
         BigInteger[] low = view.lower.clone(), high = view.upper.clone();
         for (int i = 0; i < original.lower.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (view.substitution == null) {
                 low[i] = low[i].max(sharedLower[i]);
                 if (sharedUpper[i] != null) high[i] = high[i] == null ? sharedUpper[i] : high[i].min(sharedUpper[i]);
@@ -721,7 +721,7 @@ final class CountModelViews implements AutoCloseable {
             int start = cursor.next;
             for (; cursor.next < 2 * original.lower.length; cursor.advance()) {
                 if (cursor.next != start && imported != 0 && budget.yieldRequested()) return imported;
-                budget.check();
+                budget.charge(1);
                 if (updated != null && (updated[cursor.next] <= cursor.seen || updated[cursor.next] > cursor.reading)) continue;
                 int i = cursor.next / 2;
                 boolean minimum = (cursor.next & 1) == 0;
@@ -808,14 +808,14 @@ final class CountModelViews implements AutoCloseable {
         BigInteger[] result = view.restore(counts);
         if (result == null || result.length != original.lower.length) return invalidCandidate(view, "Unmapped count model");
         for (int i = 0; i < result.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (result[i].compareTo(original.lower[i]) < 0 || original.upper[i] != null && result[i].compareTo(original.upper[i]) > 0)
                 return invalidCandidate(view, "Restored counts violate original domain");
         }
         for (var row : original.rows) {
             BigInteger total = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 total = total.add(term.getValue().multiply(result[term.getKey()]));
             }
             if (total.compareTo(row.upper()) > 0) return invalidCandidate(view, "Restored counts violate original constraint");

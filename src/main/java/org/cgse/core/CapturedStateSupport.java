@@ -87,25 +87,25 @@ final class CapturedStateSupport<K> implements AutoCloseable {
         try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.PREPARE)) {
             budget.phase(PlanningBudget.Phase.BUILD);
             if (seeds.hasNext()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 require(seeds.next());
             } else if (scanning >= 0) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 scanSource();
             } else if (provider < providers.size()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 select(providers.get(provider++));
             } else if (!pending.isEmpty()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 scanning = pending.removeFirst();
                 output = input = candidate = 0;
             } else if (!keys.isEmpty()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 providers = producers.getOrDefault(keys.removeFirst(), List.of());
                 provider = 0;
             } else if (producerKeys != null && producerKeys.hasNext()) {
                 // A retained projection still has to enter this order's closure.
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 K key = producerKeys.next();
                 if (projected || scanningRule.accepts(key) && scanningRule.capacity(key) > 0) {
                     require(key);
@@ -124,7 +124,7 @@ final class CapturedStateSupport<K> implements AutoCloseable {
                     if (projected) budget.note("candidate_state_producers", "reused; keys=" + keys.size() + "; catalog_keys=" + producers.size());
                     else if (retained != null) capturing = retained.begin(scanningRule, producers, budget);
                 } else {
-                    budget.compilationCheck();
+                    budget.compilationCharge(1);
                     if (recover) recoverSource();
                     else finish();
                 }
@@ -178,7 +178,7 @@ final class CapturedStateSupport<K> implements AutoCloseable {
             // a declared tool:1 may return an ordinary empty shell. Inspect one
             // exact transition, never a recursive durability / charge chain.
             K before = choice.remaining();
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (before != null && family.accepts(before) && family.capacity(before) > 0) {
                 K after = family.nominalAfterOne(before);
                 if (after != null && requested.contains(after)) { hintMatched = true; select(source); return; }
@@ -241,7 +241,7 @@ final class CapturedStateSupport<K> implements AutoCloseable {
         // Original priority and original entry objects survive the selection.
         // Dynamic candidates get their own identities only in the later view.
         for (int index : selected) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             sources.add(entries.get(index));
         }
         result = List.copyOf(sources); done = true;

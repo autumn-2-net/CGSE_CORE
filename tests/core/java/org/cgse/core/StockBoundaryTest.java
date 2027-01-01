@@ -44,7 +44,7 @@ public final class StockBoundaryTest {
             b.begin(true, ONE, true, ONE);
             b.add(1, ONE);
             b.end();
-            while (!b.step(1)) budget.check();
+            while (!b.step(1)) budget.charge(1);
             var counts = b.point();
             if (counts == null || !TWO.equals(counts[0]) || !ZERO.equals(counts[1]))
                 throw new AssertionError("spent an overdrawn port");
@@ -90,7 +90,7 @@ public final class StockBoundaryTest {
         try (var basis = new CountDualTableau(2, budget);
              var scale = new CountPeriodScale<>(List.of(target, x, raw), 2,
                      Map.of("X", held, "R", 2L * d), valueOf(d), Map.of(), Map.of(), List.of(), budget, basis)) {
-            while (!scale.step()) budget.check();
+            while (!scale.step()) budget.charge(1);
             if (scale.found() != (held >= d)) throw new AssertionError("wrong unit threshold " + held);
             if (scale.found() && (!scale.count(0).equals(valueOf(d)) || !scale.count(1).equals(valueOf(d))))
                 throw new AssertionError("wrong lift");

@@ -107,7 +107,7 @@ public final class CountPeriodScaleTest {
         try (var original = new CountDualTableau(columns, b);
                 var scale = new CountPeriodScale<>(rows, columns, Map.of("R", (long) shares * parts),
                         demand, Map.of(), Map.of(), List.of(), b, original)) {
-            while (!scale.step()) b.check();
+            while (!scale.step()) b.charge(1);
             check(scale.found() && scale.count(0).equals(demand), "delivery " + b.diagnostics());
             for (int i = 1; i < columns; i += 2) {
                 var left = scale.count(i);
@@ -146,7 +146,7 @@ public final class CountPeriodScaleTest {
     private static void rejectNondivisor() {
         var b = budget(new AtomicBoolean());
         try (var work = projection(b)) {
-            while (!work.step()) b.check();
+            while (!work.step()) b.charge(1);
             check(!work.found(), "rounded repetitions");
         }
         check(b.reservedBytes() == 0, "failed projection leak");
@@ -211,7 +211,7 @@ public final class CountPeriodScaleTest {
             try {
                 for (int step = 0; !work.step(); step++) {
                     if (step == 8) stop.set(true);
-                    b.check();
+                    b.charge(1);
                 }
                 throw new AssertionError("failed to cancel");
             } catch (CancellationException expected) {

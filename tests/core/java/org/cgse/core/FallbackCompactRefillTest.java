@@ -98,10 +98,10 @@ public final class FallbackCompactRefillTest {
         var recipes = Map.of(r.id(), r);
         var b = budget(1_000_000, 32L << 20);
         try (var fold = new SummaryComputation<>(word, recipes, b)) {
-            while (true) { b.check(); if (fold.step()) break; }
+            while (true) { b.charge(1); if (fold.step()) break; }
             var initial = new LinkedHashMap<>(fold.result().required()); initial.put("G", ONE);
             var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
-            try (var verification = new PlanVerification<>(plan, b)) { while (true) { b.check(); if (verification.step()) break; } }
+            try (var verification = new PlanVerification<>(plan, b)) { while (true) { b.charge(1); if (verification.step()) break; } }
         }
         check(b.nodes() >= historicalFinishingWorkLowerBound(r), "Undercharged scalar word");
         check(b.reservedBytes() == 0, "Scalar workspace leaked");
@@ -147,11 +147,11 @@ public final class FallbackCompactRefillTest {
             var word = new PlanStep.Sequence(steps); var b = budget(1_000_000, 32L << 20);
             try (var fold = new SummaryComputation<>(word, recipes, b)) {
                 // Expansion charges its own step before each child advance.
-                while (true) { b.check(); if (fold.step()) break; }
+                while (true) { b.charge(1); if (fold.step()) break; }
                 var initial = new LinkedHashMap<>(fold.result().required()); initial.put("G", ONE);
                 var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), PlanningStatus.funded(), 0, 0);
                 try (var verification = new PlanVerification<>(plan, b)) {
-                    while (true) { b.check(); if (verification.step()) break; }
+                    while (true) { b.charge(1); if (verification.step()) break; }
                     check(counts.equals(verification.patternCounts()), "Wrong exact span counts");
                     for (var summary : List.of(fold.result(), verification.summary())) {
                         for (String k : delta.keySet()) {

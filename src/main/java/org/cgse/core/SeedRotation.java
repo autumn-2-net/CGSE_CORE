@@ -43,7 +43,7 @@ final class SeedRotation<K> {
         int cut = 0;
         var capacity = BigInteger.ZERO;
         for (int i = 0; i < count; i++) {
-            budget.check();
+            budget.charge(1);
             if (!(rows.get(i) instanceof PlanStep.Batch step)) return null;
             var row = row(step);
             long gain = row.outputs().getOrDefault(target, 0L) - row.inputs().getOrDefault(target, 0L);
@@ -96,17 +96,17 @@ final class SeedRotation<K> {
         var before = new HashMap<K, BigInteger>();
         var debt = new HashMap<K, BigInteger>();
         for (var entry : summary.delta().entrySet()) {
-            budget.check();
+            budget.charge(1);
             before.put(entry.getKey(), entry.getValue().divide(total).multiply(periods));
         }
         for (var entry : plan.initialExact().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = entry.getKey();
             before.merge(key, entry.getValue(), BigInteger::add);
             debt.put(key, funding.unfundedPrefix(key, entry.getValue()));
         }
         for (var entry : mandatory.entrySet()) {
-            budget.check();
+            budget.charge(1);
             debt.merge(entry.getKey(), BigInteger.valueOf(entry.getValue()), BigInteger::max);
         }
         debt.merge(target, amount, BigInteger::add);
@@ -119,7 +119,7 @@ final class SeedRotation<K> {
         var prefix = new ArrayList<PlanStep>(rows.size());
         var rest = new ArrayList<PlanStep>(rows.size());
         for (int i = 0; i < rows.size(); i++) {
-            budget.check();
+            budget.charge(1);
             var step = rows.get(cut);
             if (++cut == rows.size()) cut = 0;
             var in = row(step).inputs();
@@ -129,7 +129,7 @@ final class SeedRotation<K> {
         // Pairwise exchange: doing the net loss with the larger
         // refund first never raises the opening credit for the pair.
         prefix.sort((a, b) -> {
-            budget.check();
+            budget.charge(1);
             return Long.compare(refund(b), refund(a));
         });
         prefix.addAll(rest);
@@ -148,7 +148,7 @@ final class SeedRotation<K> {
         var kept = new ArrayDeque<PlanStep>();
         boolean changed = false;
         for (int i = rows.size() - 1; i >= 0; --i) {
-            budget.check();
+            budget.charge(1);
             var step = (PlanStep.Batch) rows.get(i);
             var r = row(step);
             var runs = BigInteger.valueOf(step.runs());
@@ -159,7 +159,7 @@ final class SeedRotation<K> {
             boolean launch = before == null && i == rows.size() - 1;
             var keep = launch ? runs : BigInteger.ZERO;
             for (var credit : r.outputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = credit.getKey();
                 if (external.contains(key)) continue;
                 long gain = credit.getValue() - r.inputs().getOrDefault(key, 0L);
@@ -177,7 +177,7 @@ final class SeedRotation<K> {
             add(debt, r.outputs(), keep.negate());
             add(debt, r.inputs(), keep);
             for (var input : r.inputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K key = input.getKey();
                 // Even an empty suffix requires a legal first batch.
                 var loss = input.getValue() - r.outputs().getOrDefault(key, 0L);
@@ -191,7 +191,7 @@ final class SeedRotation<K> {
 
     private void add(Map<K, BigInteger> to, Map<K, Long> row, BigInteger scale) {
         for (var entry : row.entrySet()) {
-            budget.check();
+            budget.charge(1);
             to.merge(entry.getKey(), scale.multiply(BigInteger.valueOf(entry.getValue())), BigInteger::add);
         }
     }

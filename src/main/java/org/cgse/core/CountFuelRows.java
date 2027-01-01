@@ -63,7 +63,7 @@ final class CountFuelRows<K> {
         do {
             switch (phase) {
                 case RUNS -> {
-                    budget.check();
+                    budget.charge(1);
                     var route = routes.get(index);
                     var value = counts.getOrDefault(route.id(), ZERO);
                     if (value.signum() > 0 && !seeded(route)) return true;
@@ -79,7 +79,7 @@ final class CountFuelRows<K> {
                     }
                 }
                 case NEED -> {
-                    budget.check();
+                    budget.charge(1);
                     var item = accounts.next();
                     var room = available(item.getKey());
                     if (room.signum() < 0) return true;
@@ -107,7 +107,7 @@ final class CountFuelRows<K> {
                     if (!budget.algorithmEnabled(CountRecoveryFuel.FIXED)) return true;
                     try (var service = budget.algorithm(CountRecoveryFuel.FIXED)) {
                         do {
-                            budget.check();
+                            budget.charge(1);
                             var route = routes.get(index);
                             var cat = materials.get(route.catalyst());
                             var units = BigInteger.valueOf(route.catalystUnits());
@@ -127,7 +127,7 @@ final class CountFuelRows<K> {
                 case BURNS -> {
                     // Append burn columns after all run columns, keeping the
                     // row builder ordered even for shared fuel and catalyst.
-                    budget.check();
+                    budget.charge(1);
                     var route = routes.get(index);
                     materials.get(route.fuel()).terms.add(n + index, BigInteger.valueOf(-route.fuelUnits()));
                     materials.get(route.catalyst()).terms.add(n + index, BigInteger.valueOf(route.catalystUnits()));
@@ -190,7 +190,7 @@ final class CountFuelRows<K> {
             times = counts.get(row.id());
             if (times != null && times.signum() != 0) start(row);
         } else if (in.hasNext() || out.hasNext()) {
-            budget.check();
+            budget.charge(1);
             boolean debit = in.hasNext();
             var key = (debit ? in : out).next();
             if (!debit && recipe.inputs().containsKey(key)) return;
@@ -208,7 +208,7 @@ final class CountFuelRows<K> {
             start(route.returned());
         }
         if (in.hasNext() || out.hasNext()) {
-            budget.check();
+            budget.charge(1);
             boolean debit = in.hasNext();
             var key = (debit ? in : out).next();
             if (!debit && recipe.inputs().containsKey(key) || model.external.contains(key)) return true;
@@ -221,7 +221,7 @@ final class CountFuelRows<K> {
             account.terms.add(index, RecipeCountModel.coefficient(recipe, key));
         } else {
             if (bound == null) return false;
-            budget.check();
+            budget.charge(1);
             lower[index] = lower[n + index] = ZERO;
             upper[index] = bound;
             upper[n + index] = available(route.catalyst()).max(ZERO)
@@ -246,7 +246,7 @@ final class CountFuelRows<K> {
 
         boolean step() {
             while (gaps > 0) {
-                budget.check();
+                budget.charge(1);
                 if (seen < n) collect(seen++);
                 else if (!sorted && width < count) merge();
                 else if (next < count) burn(order[next++]);

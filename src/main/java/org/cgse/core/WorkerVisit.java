@@ -17,6 +17,8 @@ final class WorkerVisit implements AutoCloseable {
     private final long nanos;
     private long deadline, carried;
     private WorkerWork accounts;
+    private ManagementMetrics.Counter meter;
+    private long controlRun;
     private int steps, startSteps;
     private final int pollSpan;
     private long pollAt;
@@ -63,6 +65,7 @@ final class WorkerVisit implements AutoCloseable {
         polls = 0;
         pollAt = (long) limit * WORK_SCALE - carried;
         link(initial.measuredWorker());
+        meter = accounts.management;
         return this;
     }
 
@@ -76,7 +79,8 @@ final class WorkerVisit implements AutoCloseable {
         if (worker.visit == this) return;
         if (worker.visit != null) throw new IllegalStateException("Nested scheduler visit");
         worker.visit = this;
-        worker.visitStart = worker.serviceTicks();
+        worker.visitStart = worker.resumeService = worker.serviceTicks();
+        worker.resumePaid = worker.paidTicks();
         worker.priorAccount = accounts;
         accounts = worker;
     }
@@ -127,10 +131,43 @@ final class WorkerVisit implements AutoCloseable {
     int admissions() { return steps; }
     void admitted() { steps++; }
 
+    void resumed(TaskState state) {
+        meter.resumes++;
+        boolean paid = false, served = false;
+        for (var w = accounts; w != null; w = w.priorAccount) {
+            long computation = w.paidTicks(), service = w.serviceTicks();
+            paid |= computation != w.resumePaid;
+            served |= service != w.resumeService;
+            w.resumePaid = computation;
+            w.resumeService = service;
+        }
+        if (paid || state == TaskState.FINISHED || state == TaskState.WAITING) {
+            controlRun = 0;
+            return;
+        }
+        meter.control++;
+        if (!served) meter.idle++;
+        if (++controlRun > 1) meter.repeated++;
+        if (controlRun > meter.longest) meter.longest = controlRun;
+    }
+
     @Override public void close() {
         // Only service paid by this request crosses a wall-clock preemption.
         // A fresh credit on each resume changes which peer is selected next.
-        long remaining = remainingTicks();
+        if (accounts == null) return;
+        long grant = (long) limit * WORK_SCALE - carried;
+        long service = 0;
+        for (var w = accounts; w != null; w = w.priorAccount) {
+            long used = w.serviceTicks() - w.visitStart;
+            if (Long.compareUnsigned(used, Long.MAX_VALUE - service) > 0) {
+                service = Long.MAX_VALUE;
+                break;
+            }
+            service += used;
+        }
+        meter.visit(steps - startSteps, service - grant, System.nanoTime() - deadline);
+        meter = null;
+        long remaining = Math.max(0, grant - service);
         // An empty wave cannot turn uncharged parent admissions into work.
         if (reply != null && remaining < (long) limit * WORK_SCALE - carried)
             reply.accumulateAndGet(remaining, Math::min);
@@ -139,7 +176,7 @@ final class WorkerVisit implements AutoCloseable {
             var w = accounts;
             if (!complete) carried += w.serviceTicks() - w.visitStart;
             accounts = w.priorAccount;
-            w.visitStart = 0;
+            w.visitStart = w.resumePaid = w.resumeService = 0;
             w.priorAccount = null;
             w.visit = null;
         }

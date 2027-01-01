@@ -688,7 +688,7 @@ final class CountRowBalance implements AutoCloseable {
         BigInteger capacity = ZERO, demand = ZERO;
         long terms = 0;
         for (var row : rows) {
-            budget.check();
+            budget.charge(1);
             if (row.upper().signum() < 0) demand = demand.subtract(row.upper());
             else {
                 capacity = capacity.add(row.upper());
@@ -704,7 +704,7 @@ final class CountRowBalance implements AutoCloseable {
             for (var row : rows) {
                 var multiplier = row.upper().signum() < 0 ? capacity : demand;
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     int id = term.getKey();
                     residual[id] = residual[id].add(multiplier.multiply(term.getValue()));
                 }

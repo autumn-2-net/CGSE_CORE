@@ -108,7 +108,7 @@ public final class AlgorithmForkTraceTest {
                         first = slice.fork(List.of(() -> {
                             pending(b, "group", park);
                             pending(b, "nested", park);
-                            b.check();
+                            b.charge(1);
                             return true;
                         }));
                     }
@@ -116,7 +116,7 @@ public final class AlgorithmForkTraceTest {
                         // Only the enclosing ticket still awaits a supplier.
                         pending(b, "group", park);
                         pending(b, "nested", false);
-                        b.check();
+                        b.charge(1);
                         return true;
                     }));
                     drain = CompletableFuture.allOf(first, second);
@@ -149,7 +149,7 @@ public final class AlgorithmForkTraceTest {
             b.reserve(100);
             try (var mark = b.algorithm("same")) {
                 b.reserve(40);
-                b.check();
+                b.charge(1);
                 try (var other = child.select().begin()) {
                     b.reserve(20);
                     b.algorithmEvent(AlgorithmEvent.CONFLICT);
@@ -180,7 +180,7 @@ public final class AlgorithmForkTraceTest {
         if (ticket) parent.add(1, "parent");
         String expected = leaf ? "leaf" : "parent";
         Supplier<Object> supplier = () -> {
-            b.check();
+            b.charge(1);
             b.compilationScan();
             b.algorithmEvent(AlgorithmEvent.CANDIDATE);
             var value = new Object();

@@ -86,7 +86,7 @@ final class GraphCoproducts<K> implements AutoCloseable {
         // Only selected outputs and terminal inputs. Acyclic compilation
         // cannot import unselected cycles or infer automatic seed guards.
         do {
-            budget.check();
+            budget.charge(1);
             if (initial == null) {
                 if (ports != null && ports.hasNext()) {
                     K key = ports.next();

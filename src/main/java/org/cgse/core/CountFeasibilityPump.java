@@ -47,7 +47,7 @@ final class CountFeasibilityPump implements AutoCloseable {
         if (complete) return true;
         long started = budget.threadTicks();
         try {
-            budget.check();
+            budget.charge(1);
             if (projection != null) {
                 if (!projection.step()) return false;
                 if (projection.result() != ExactLinearProgram.Result.OPTIMAL) return finish("projection_unresolved");
@@ -68,7 +68,7 @@ final class CountFeasibilityPump implements AutoCloseable {
             }
             BigInteger[] target = new BigInteger[lower.length];
             for (int i = 0; i < target.length; i++) {
-                budget.check();
+                budget.charge(1);
                 BigInteger floor = point[i].floor();
                 boolean up = point[i].subtract(ExactRational.of(floor)).compareTo(new ExactRational(BigInteger.ONE, BigInteger.TWO)) > 0;
                 target[i] = clamp(i, up ? point[i].ceil() : floor);
@@ -113,7 +113,7 @@ final class CountFeasibilityPump implements AutoCloseable {
             BigInteger[] objective = new BigInteger[2 * n];
             Arrays.fill(objective, BigInteger.ZERO);
             for (int i = 0; i < n; i++) {
-                budget.check();
+                budget.charge(1);
                 problem.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
                 if (upper[i] != null) problem.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
                 problem.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE, i + n, BigInteger.ONE.negate()), target[i]));

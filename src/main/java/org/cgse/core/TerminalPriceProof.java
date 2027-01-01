@@ -79,7 +79,7 @@ final class TerminalPriceProof<K> implements AutoCloseable {
     boolean step() {
         if (phase == Phase.DONE) return true;
         do {
-            budget.check();
+            budget.charge(1);
             switch (phase) {
                 case INDEX -> index();
                 case NEXT -> next();
@@ -87,7 +87,7 @@ final class TerminalPriceProof<K> implements AutoCloseable {
                 case RETURN -> returnedStock();
                 case LOOP -> findLoop();
                 case REPRICE -> reprice();
-                case CHECK -> check();
+                case CHECK -> checkBound();
                 default -> throw new IllegalStateException();
             }
         } while (phase != Phase.DONE && budget.continueTurn());
@@ -102,7 +102,7 @@ final class TerminalPriceProof<K> implements AutoCloseable {
         var recipe = sources.get(producer++);
         if (RecipeCountModel.change(recipe, k) <= 0) return;
         for (K input : recipe.inputs().keySet()) {
-            budget.check();
+            budget.charge(1);
             if (RecipeCountModel.change(recipe, input) < 0) add(input);
             if (phase == Phase.DONE) return;
         }
@@ -151,7 +151,7 @@ final class TerminalPriceProof<K> implements AutoCloseable {
             if (yield <= 0) return;
             if (k.equals(raw)) { phase = Phase.DONE; return; }
             if (index > 0 && recipe.outputs().size() > 1) for (K output : recipe.outputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 if (id.getOrDefault(output, Integer.MAX_VALUE) < index && RecipeCountModel.change(recipe, output) > 0) {
                     cost = ZERO;
                     producer = sources.size();
@@ -160,7 +160,7 @@ final class TerminalPriceProof<K> implements AutoCloseable {
             }
             BigInteger sum = ZERO;
             for (K input : recipe.inputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger value = price.get(input);
                 if (value == null) continue;
                 long used = -RecipeCountModel.change(recipe, input);
@@ -218,7 +218,7 @@ final class TerminalPriceProof<K> implements AutoCloseable {
         if (action != null) {
             BigInteger boundary = ZERO;
             for (var entry : action.inputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (!entry.getKey().equals(loop.root()))
                     boundary = boundary.add(valueOf(entry.getValue()).multiply(price.getOrDefault(entry.getKey(), ZERO)));
             }
@@ -290,7 +290,7 @@ final class TerminalPriceProof<K> implements AutoCloseable {
         index = 0;
     }
 
-    private void check() {
+    private void checkBound() {
         // Every recipe capable of increasing value must physically output
         // at least one positively priced key. Its complete producer list
         // covers even unselected sources. A reusable return cancels its
@@ -304,13 +304,13 @@ final class TerminalPriceProof<K> implements AutoCloseable {
         var r = tests.get(index++);
         BigInteger value = ZERO;
         for (var port : r.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             BigInteger p = price.get(port.getKey());
             if (p != null) value = value.add(p.multiply(valueOf(port.getValue())));
         }
         if (value.signum() <= 0) return;
         for (var port : r.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = port.getKey();
             BigInteger p = price.get(key);
             if (p == null) continue;

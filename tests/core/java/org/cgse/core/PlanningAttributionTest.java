@@ -121,7 +121,7 @@ public final class PlanningAttributionTest {
             public boolean advance(PlanningScheduler.Slice s) {
                 try (var visit = meter.enter(b);
                      var trace = b.trace(PlanningCostTrace.Origin.INTEGER_COUNTS, PlanningCostTrace.Stage.SEARCH)) {
-                    b.check();
+                    b.charge(1);
                     if (children != null) return children.isDone();
                     Supplier<Integer> scan = () -> b.operation(PlanningBudget.Operation.SCAN, 0);
                     children = s.forkStealing(PlanningBudget.Phase.SOLVE, List.of(scan, scan, scan, scan));

@@ -47,7 +47,7 @@ final class CountEquationPeel implements AutoCloseable {
         center = new double[low.length];
         int bits = 0;
         for (int i = 0; i < low.length; i++) {
-            budget.check();
+            budget.charge(1);
             width[i] = high[i].subtract(low[i]);
             // A column absent from every equation may still have an exact
             // domain too wide for the floating center. Keep its lower end.
@@ -87,7 +87,7 @@ final class CountEquationPeel implements AutoCloseable {
                     if (++sweeps == nextTrial) {
                         trial = new BigInteger[low.length];
                         for (int i = 0; i < trial.length; i++) {
-                            budget.check();
+                            budget.charge(1);
                             trial[i] = BigDecimal.valueOf(Math.rint(center[i])).toBigInteger()
                                     .max(BigInteger.ZERO).min(width[i]);
                         }
@@ -111,7 +111,7 @@ final class CountEquationPeel implements AutoCloseable {
                     phase = Phase.CENTER;
                 } else if (--at == 0) {
                     for (int i = 0; i < trial.length; i++) {
-                        budget.check();
+                        budget.charge(1);
                         if (trial[i].signum() < 0 || trial[i].compareTo(width[i]) > 0) return finish(false);
                         trial[i] = trial[i].add(low[i]);
                     }
@@ -122,7 +122,7 @@ final class CountEquationPeel implements AutoCloseable {
                 var row = rows.get(at++);
                 BigInteger slack = row.upper();
                 for (var term : row.terms().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     slack = slack.subtract(term.getValue().multiply(trial[term.getKey()]));
                 }
                 if (slack.signum() < 0) return finish(false);
@@ -140,7 +140,7 @@ final class CountEquationPeel implements AutoCloseable {
         memory += bytes;
         var opposite = new LinkedHashMap<Integer, BigInteger>();
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (term.getValue().signum() == 0) return false;
             opposite.put(term.getKey(), term.getValue().negate());
         }
@@ -153,7 +153,7 @@ final class CountEquationPeel implements AutoCloseable {
         double norm = 0;
         int i = 0;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             BigInteger a = term.getValue();
             ids[i] = id;
@@ -174,7 +174,7 @@ final class CountEquationPeel implements AutoCloseable {
         BigInteger divisor = BigInteger.ZERO;
         int free = 0;
         for (int j = 0; j < row.ids.length; j++) {
-            budget.check();
+            budget.charge(1);
             if (degree[row.ids[j]] != 1) continue;
             free++;
             divisor = divisor.gcd(row.weights[j]);
@@ -194,7 +194,7 @@ final class CountEquationPeel implements AutoCloseable {
         int[] free = new int[row.ids.length];
         int size = 0;
         for (int j = 0; j < row.ids.length; j++) {
-            budget.check();
+            budget.charge(1);
             if (--degree[row.ids[j]] == 0) free[size++] = j;
         }
         order.add(new Pivot(row, Arrays.copyOf(free, size)));
@@ -207,13 +207,13 @@ final class CountEquationPeel implements AutoCloseable {
     private boolean project(Equation row) {
         double error = row.rhs.doubleValue();
         for (int j = 0; j < row.ids.length; j++) {
-            budget.check();
+            budget.charge(1);
             error -= row.weights[j].doubleValue() * center[row.ids[j]];
         }
         if (!Double.isFinite(error)) return false;
         double step = error / row.norm;
         for (int j = 0; j < row.ids.length; j++) {
-            budget.check();
+            budget.charge(1);
             int id = row.ids[j];
             center[id] = Math.min(width[id].doubleValue(), Math.max(0, center[id] + step * row.weights[j].doubleValue()));
             if (!Double.isFinite(center[id])) return false;
@@ -228,7 +228,7 @@ final class CountEquationPeel implements AutoCloseable {
             Equation row = pivot.equation;
             residual = row.rhs;
             for (int i = 0; i < row.ids.length; i++) {
-                budget.check();
+                budget.charge(1);
                 residual = residual.subtract(row.weights[i].multiply(trial[row.ids[i]]));
             }
             first = 1;

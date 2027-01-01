@@ -39,7 +39,7 @@ public final class CountScheduleSupportTest {
         var counts = counts(rules);
         try (var m = CountScheduleInput.fixed(rules, Map.of("T", valueOf(15)), stock, Set.of(), b);
              var s = flow ? CountSchedule.forFlow(m, counts, b, false) : new CountSchedule<>(m, counts, b)) {
-            while (!s.step()) b.check();
+            while (!s.step()) b.charge(1);
             if (!Arrays.equals(counts, s.counts())) throw new AssertionError("Lost global coordinates");
             if (funded) {
                 if (s.result() != CountSchedule.Result.WITNESS) throw new AssertionError("Lost word");

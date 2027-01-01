@@ -865,7 +865,7 @@ final class CountNetwork implements CountContinuation.WithProof {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

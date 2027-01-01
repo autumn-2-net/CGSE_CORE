@@ -245,7 +245,7 @@ final class SeedFunding<K> {
             // this order, so even the excess deposit can be removed.
             var projected = new LinkedHashMap<>(opening);
             for (K key : held.keySet()) {
-                budget.check();
+                budget.charge(1);
                 var cap = limits.getOrDefault(key, BigInteger.ZERO);
                 projected.computeIfPresent(key, (k, v) -> v.min(raw.getOrDefault(k, BigInteger.ZERO).add(cap)));
             }

@@ -198,14 +198,13 @@ final class GraphSolve<K> implements AutoCloseable {
             // The cached and direct forms both perform live demand
             // arithmetic. Advance the same port cursor to the owner's grant.
             do {
-                budget.check();
                 ordinaryStep();
             } while (ordinary != null && budget.continueTurn());
             return false;
         }
         if (applying != null) {
-            budget.check();
             if (applying.hasNext()) {
+                budget.charge(1);
                 K key = applying.next();
                 if (!requiresProduction(key)) return false;
                 BigInteger runs = selected.runs();
@@ -244,8 +243,8 @@ final class GraphSolve<K> implements AutoCloseable {
             applying = selected.summary().delta().keySet().iterator();
             return false;
         }
-        budget.check();
         if (regionIndex < graph.regions().size()) {
+            budget.charge(1);
             var region = graph.regions().get(regionIndex++);
             if (mode == GraphMode.ACYCLIC && region.cyclic())
                 throw new IllegalArgumentException("ACYCLIC solve cannot execute a production cycle");
@@ -285,11 +284,13 @@ final class GraphSolve<K> implements AutoCloseable {
             int at = input ? ordinaryPort : ordinaryPorts.inputs() + ordinaryPort;
             int end = input ? ordinaryPorts.inputs() : ordinaryPorts.amounts().size();
             if (at < end) {
+                budget.charge(1);
                 ordinaryValue(ordinaryPorts.keys().get(at), ordinaryPorts.amounts().get(at));
                 ordinaryPort++;
                 return;
             }
         } else if (ordinaryEntries.hasNext()) {
+            budget.charge(1);
             var entry = ordinaryEntries.next();
             ordinaryValue(entry.getKey(), BigInteger.valueOf(entry.getValue()));
             return;
@@ -306,6 +307,7 @@ final class GraphSolve<K> implements AutoCloseable {
             if (ordinaryPorts == null) ordinaryEntries = ordinary.outputs().entrySet().iterator();
             ordinaryPhase = 2;
         } else {
+            budget.charge(1);
             if (ordinary.outputs().containsKey(target)) targetProduced = true;
             var step = PlanStep.batch(ordinary.id(), ordinaryCount);
             reversed.add(step);

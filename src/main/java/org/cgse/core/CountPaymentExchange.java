@@ -68,7 +68,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
         if (source.upper().bitLength() > 61) return false;
         long upper = source.upper().longValue(), sum = 0, norm = 0, spare = upper;
         for (var e : source.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (e.getValue().bitLength() > 61) return false;
             long value = e.getValue().longValue();
             norm += Math.abs(value);
@@ -86,7 +86,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
             budget.wordOperations(0, n);
             var a = new long[n + 1];
             for (var e : source.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 a[e.getKey()] = e.getValue().longValue();
             }
             Row bound = new Row(a, spare, cap.longValue());
@@ -106,7 +106,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
         for (int i = 0; i <= n; i++) order[i] = i;
         var a = rows.get(0).a;
         Arrays.sort(order, (i, j) -> {
-            budget.check();
+            budget.charge(1);
             return Long.compare(a[j], a[i]);
         });
         reload();
@@ -122,7 +122,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
         var other = parent.apply(++rank);
         if (other == null || other.length != values.length) return false;
         for (int j = 0; j < n; j++) {
-            budget.check();
+            budget.charge(1);
             if (other[j].equals(values[j])) continue;
             if (!BigInteger.ONE.equals(other[j]) && other[j].signum() != 0) return false;
             budget.wordOperations(rows.size(), 0);
@@ -175,7 +175,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
         var old = receipt.missingExact();
         boolean less = bill.size() < old.size();
         for (var e : bill.entrySet()) {
-            budget.check();
+            budget.charge(1);
             int order = e.getValue().compareTo(old.getOrDefault(e.getKey(), BigInteger.ZERO));
             if (order > 0 || !payable.contains(e.getKey())) return false;
             less |= order < 0;
@@ -222,7 +222,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
                 // Equality cannot improve the old bill inside its own box.
                 price = 0;
                 for (var item : receipt.missingExact().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     var key = item.getKey();
                     if (!receipt.target().equals(key) && !external.contains(key) && compiler.producers(key).isEmpty())
                         payable.add(key);
@@ -232,7 +232,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
                 }
                 present = new int[n + 1];
                 for (var count : values) {
-                    budget.check();
+                    budget.charge(1);
                     if (!BigInteger.ONE.equals(count) && count.signum() != 0) return true;
                 }
                 return false;
@@ -260,7 +260,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
             values[winner] = BigInteger.ONE;
             if (drop != n) values[drop] = BigInteger.ZERO;
             for (int j = 0; j < n; j++) {
-                budget.check();
+                budget.charge(1);
                 if (values[j].signum() != 0) {
                     GraphRecipe<K> recipe = model.recipes.get(j);
                     bindings.put(recipe.id(), recipe);
@@ -268,7 +268,7 @@ final class CountPaymentExchange<K> implements AutoCloseable {
             }
             var opening = new LinkedHashMap<K, BigInteger>();
             for (var key : model.keys) {
-                budget.check();
+                budget.charge(1);
                 var have = PlanningInventory.exactAmount(stock, key);
                 if (payable.contains(key)) have = have.add(receipt.missingExact().get(key));
                 if (have.signum() > 0) opening.put(key, have);

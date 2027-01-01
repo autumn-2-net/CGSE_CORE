@@ -119,7 +119,7 @@ final class CountRepairPortfolio implements CountCursor, PlanningBudget.Reclaima
 
     private boolean prepare() {
         while (endpoint < upper.length) {
-            budget.check();
+            budget.charge(1);
             if (upper[endpoint++] == null) return true;
             if (budget.yieldRequested()) return false;
         }

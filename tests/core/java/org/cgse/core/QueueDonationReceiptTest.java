@@ -63,7 +63,7 @@ public final class QueueDonationReceiptTest {
                             b.dispatch(101); // Worker-local history must not enter its receipt.
                         }
                         try (var delegated = donor.enter(512L * SCALE)) {
-                            b.check();
+                            b.charge(1);
                             b.dispatch(5);
                             if (cancel) throw new CancellationException("after the charge");
                         } catch (CancellationException stop) {

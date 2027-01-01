@@ -77,7 +77,7 @@ final class CountClosureCompilation<K> implements AutoCloseable {
                 if (keys.size() == Integer.MAX_VALUE - 8 || !reserve(96)) return done = true;
                 add(key);
             } else if (producers != null && producers.hasNext()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 var recipe = producers.next();
                 if (excluded.contains(recipe.id()) || columns.containsKey(recipe.id())) continue;
                 if (recipes.size() == Integer.MAX_VALUE - 8 || !reserve(96)) return done = true;
@@ -86,7 +86,7 @@ final class CountClosureCompilation<K> implements AutoCloseable {
                 incidences += recipe.inputs().size() + (long) recipe.outputs().size();
                 inputs = recipe.inputs().keySet().iterator();
             } else if (cursor < keys.size()) {
-                budget.compilationCheck();
+                budget.compilationCharge(1);
                 producers = compiler.producers(keys.get(cursor++)).iterator();
             } else {
                 // Ownership ends here. Neither a later call nor close mutates

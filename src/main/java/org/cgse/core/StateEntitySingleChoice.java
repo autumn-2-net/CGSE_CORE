@@ -30,7 +30,7 @@ final class StateEntitySingleChoice {
         long bestCost = 0, bestCapacity = 0;
         boolean bestRanked = false, bestCosted = false;
         for (var entity : owned.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (entity.getKey() == null || entity.getValue() == null || entity.getValue().signum() <= 0) return null;
             K state = entity.getKey();
             long capacity = family.accepts(state) ? family.capacity(state) : 0;

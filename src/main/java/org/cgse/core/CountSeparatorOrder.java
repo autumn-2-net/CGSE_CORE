@@ -87,7 +87,7 @@ final class CountSeparatorOrder implements AutoCloseable {
             switch (phase) {
                 case DOMAIN -> {
                     if (cursor < domains.length) {
-                        budget.check();
+                        budget.charge(1);
                         int id = cursor++;
                         if (upper[id] == null) {
                             finite = false;
@@ -121,14 +121,14 @@ final class CountSeparatorOrder implements AutoCloseable {
                             phase = Phase.GRAPH;
                             return Result.TRY_INTERFACE;
                         }
-                        budget.check();
+                        budget.charge(1);
                         var row = original.get(cursor++);
                         if (row.terms().size() >= live) {
                             covering = row.terms().entrySet().iterator();
                             seen = 0;
                         }
                     } else if (covering.hasNext()) {
-                        budget.check();
+                        budget.charge(1);
                         var term = covering.next();
                         if (term.getValue().signum() != 0 && active.get(term.getKey())) seen++;
                     } else {
@@ -213,7 +213,7 @@ final class CountSeparatorOrder implements AutoCloseable {
 
     private void score() {
         if (neighbour >= 0) {
-            budget.check();
+            budget.charge(1);
             // Keys and page indices are signed Java array indices.
             if (product > Integer.MAX_VALUE / domains[neighbour]) product = 0;
             else {
@@ -229,7 +229,7 @@ final class CountSeparatorOrder implements AutoCloseable {
     }
 
     private boolean eliminate() {
-        budget.check();
+        budget.charge(1);
         int best = order.pollFirst();
         long least = costs[best];
         if (least == Long.MAX_VALUE) return false;

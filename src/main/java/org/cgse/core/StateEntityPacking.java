@@ -41,7 +41,7 @@ final class StateEntityPacking<K> implements AutoCloseable {
     boolean step() {
         budget.checkpoint();
         if (done) return true;
-        budget.check();
+        budget.charge(1);
         if (threshold == 0) {
             // Unit slots add only the total-count bound already checked by
             // the owner; mixed slots lie outside this prefix altogether.

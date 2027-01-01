@@ -83,7 +83,7 @@ final class ConservationPorts<K> {
             }
             if (current == recipes.size()) return true;
             do {
-                budget.check();
+                budget.charge(1);
                 if (row == null) {
                     row = recipes.get(current);
                     outputs = row.outputs().keySet().iterator();

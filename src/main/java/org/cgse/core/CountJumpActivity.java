@@ -624,7 +624,7 @@ final class CountJumpActivity implements AutoCloseable {
     }
 
     void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 

@@ -58,7 +58,7 @@ final class CountDemandTrim implements AutoCloseable {
     boolean step() {
         if (done) return true;
         for (int scan = 0; scan < 64; scan++) {
-            budget.check();
+            budget.charge(1);
             if (row < rows.size()) {
                 if (!loadRow()) return done = true;
             } else if (wake != null) {

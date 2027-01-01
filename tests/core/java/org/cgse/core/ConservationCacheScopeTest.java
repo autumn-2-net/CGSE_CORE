@@ -27,8 +27,8 @@ public final class ConservationCacheScopeTest {
 
     private static PlanningBudget budget(long writes, AtomicBoolean cancelled) {
         var b = new PlanningBudget(0, 1, 1, writes, 1L << 20, cancelled::get, System::nanoTime);
-        b.check();
-        b.compilationCheck();
+        b.charge(1);
+        b.compilationCharge(1);
         return b;
     }
 

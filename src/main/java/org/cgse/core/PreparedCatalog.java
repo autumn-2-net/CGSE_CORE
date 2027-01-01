@@ -54,14 +54,14 @@ public final class PreparedCatalog<K> {
             }
             budget.phase(PlanningBudget.Phase.BUILD);
             for (int batch = 0; batch < 32; batch++) {
-                if (indexing == null) budget.compilationCheck();
                 if (cursor < recipes.size()) {
+                    budget.compilationCharge(1);
                     var recipe = recipes.get(cursor++);
                     buckets.computeIfAbsent(priorities.getOrDefault(recipe.binding(), Integer.MIN_VALUE), ignored -> new ArrayList<>()).add(recipe);
                 } else if (indexing == null) {
                     if (groups == null) groups = buckets.values().iterator();
-                    if (group != null && group.hasNext()) sorted.add(group.next());
-                    else if (groups.hasNext()) group = groups.next().iterator();
+                    if (group != null && group.hasNext()) { budget.compilationCharge(1); sorted.add(group.next()); }
+                    else if (groups.hasNext()) { budget.compilationCharge(1); group = groups.next().iterator(); }
                     else indexing = new CatalogIndex<>(sorted);
                 } else if (indexing.step(budget)) {
                     // Publish the completed index by reference, or borrow a concurrent winner.

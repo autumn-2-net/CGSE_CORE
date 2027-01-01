@@ -33,7 +33,7 @@ final class CapturedStockProjection<K> implements AutoCloseable {
         budget.checkpoint();
         if (done) return true;
         if (next == keys.size()) return done = true;
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         K key = keys.get(next++);
         long amount = stock.getOrDefault(key, 0L);
         if (amount > 0) {

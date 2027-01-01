@@ -35,7 +35,7 @@ public final class DisjointSupplyCadenceTest {
             var ticket = queue.select();
             if (ticket != group) {
                 try (var turn = ticket.begin()) {
-                    budget.check();
+                    budget.charge(1);
                     peers++;
                 }
                 continue;
@@ -51,7 +51,7 @@ public final class DisjointSupplyCadenceTest {
             try (visit) {
                 visits++;
                 do {
-                    budget.check();
+                    budget.charge(1);
                     work++;
                 } while (work < 1024 && budget.continueTurn());
             }

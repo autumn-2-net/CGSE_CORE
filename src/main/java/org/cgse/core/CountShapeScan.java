@@ -59,7 +59,7 @@ final class CountShapeScan {
                 entries = row.terms().entrySet().iterator();
             }
             while (entries.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = entries.next();
                 int id = term.getKey();
                 var coefficient = term.getValue();

@@ -64,7 +64,7 @@ public final class ResourceReuseBoundaryTest {
         check(c.quantityReceipts.present(), "no observed receipt");
         for (var covered : List.of(learn, new Request("T", 5, 0, Set.of(), true))) {
             var b = budget(1, 0);
-            b.check();
+            b.charge(1);
             query(c, covered, b);
             check(b.searchWork() == 1 && b.compilationWork() == 0 && b.cacheAccessWork() > 0,
                     "direct receipt needed additional search");
@@ -239,7 +239,7 @@ public final class ResourceReuseBoundaryTest {
             // Both owners can exchange an actual proof inside the order.
             check(compiler.quantityReceipts.present(), "Dropped the same-order proof");
             var replay = budget(1, 0);
-            replay.check();
+            replay.charge(1);
             query(compiler, bill, replay);
             check(!replay.workRejected() && replay.cacheAccessWork() > 0, "Reproved the deficit");
         }

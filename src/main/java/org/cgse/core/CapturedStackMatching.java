@@ -95,7 +95,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
 
     private boolean index(Row<K> row) {
         for (K key : row.choices) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var other = byKey.get(key);
             if (other != null) row.join(other);
             else {
@@ -110,7 +110,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
     private void partition() {
         var groups = new LinkedHashMap<Row<K>, List<Row<K>>>();
         rows.removeIf(row -> {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (!row.root().mixedSizes) return false;
             groups.computeIfAbsent(row.root(), k -> new ArrayList<>()).add(row);
             return true;
@@ -164,7 +164,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
         // Capacities only decrease. A row can exhaust its direct choices
         // with one scan, even for billions of firings split across many keys.
         while (start.direct.hasNext()) {
-            budget.check();
+            budget.charge(1);
             K key = start.direct.next();
             var available = balance(key);
             if (available.compareTo(start.size) < 0) continue;
@@ -197,7 +197,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
         search: while (!queue.isEmpty()) {
             var row = queue.removeFirst();
             for (K key : row.choices) {
-                budget.check();
+                budget.charge(1);
                 if (incoming.putIfAbsent(key, row) != null) continue;
                 var balance = balance(key);
                 var available = balance.max(BigInteger.ZERO);
@@ -216,7 +216,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
                     if (best.compareTo(start.size) >= 0) { cheapest = null; break search; }
                 }
                 for (var owner : owners.getOrDefault(key, Set.of())) {
-                    budget.check();
+                    budget.charge(1);
                     if (owner != start && previous.putIfAbsent(owner, key) == null) queue.addLast(owner);
                 }
             }
@@ -230,7 +230,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             // original slot labels only after finishing the entire scan.
             var cut = new ArrayList<Integer>();
             for (int i = 0; i < rows.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 var row = rows.get(i);
                 if (row == start || previous.containsKey(row)) cut.add(stockSlot.applyAsInt(i));
             }
@@ -247,11 +247,11 @@ final class CapturedStackMatching<K> implements AutoCloseable {
         var take = best.signum() == 0 ? start.need : start.need.min(best.divide(start.size).max(BigInteger.ONE));
         if (cheapest != null && cheapest.width() != null) take = take.min(cheapest.width());
         for (var row = incoming.get(end); row != start; row = incoming.get(previous.get(row))) {
-            budget.check();
+            budget.charge(1);
             take = take.min(row.assigned.get(previous.get(row)));
         }
         for (K key = end; key != null; ) {
-            budget.check();
+            budget.charge(1);
             var row = incoming.get(key);
             if (!assign(row, key, take)) return;
             key = previous.get(row);
@@ -278,7 +278,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
         try {
             var keys = new ArrayList<K>(start.choices.size());
             for (K key : start.choices) {
-                budget.check();
+                budget.charge(1);
                 if (left.get(key).compareTo(threshold) >= 0) keys.add(key);
             }
             if (start.need.compareTo(BigInteger.valueOf(keys.size())) < 0) {
@@ -287,7 +287,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
                 keys.sort((a, b) -> left.get(b).compareTo(left.get(a)));
             }
             for (K key : keys) {
-                budget.check();
+                budget.charge(1);
                 if (left.get(key).signum() <= 0) continue; // Duplicate capture of the same exact key.
                 if (!assign(start, key, BigInteger.ONE)) return;
                 spend(start, key, BigInteger.ONE);
@@ -370,7 +370,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
         private void visit(boolean reverse) {
             do {
                 if (edges != null && edges.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     var key = edges.next();
                     if (!reverse) {
                         var list = inputs.get(key);
@@ -394,7 +394,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
                         queue.addLast(key);
                     }
                 } else if (incident.hasNext()) {
-                    budget.check();
+                    budget.charge(1);
                     row = incident.next();
                     if (nextKey.putIfAbsent(row, current) == null) {
                         if (!reverse) reserve(224L + 24L * row.choices.size());
@@ -412,14 +412,14 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             var stacks = CheckedAmounts.ceilDiv(remaining, size);
             var at = key;
             while (!at.equals(goal)) {
-                budget.check();
+                budget.charge(1);
                 var row = via.get(at);
                 stacks = stacks.min(row.assigned.get(at));
                 at = nextKey.get(row);
             }
             remaining = remaining.subtract(stacks.multiply(size));
             while (!key.equals(goal)) {
-                budget.check();
+                budget.charge(1);
                 var row = via.get(key);
                 var map = row.assigned;
                 if (!saved.containsKey(map)) {
@@ -486,7 +486,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
     Exchanges exchanges(Map<K, BigInteger> missing) {
         K debt = null;
         for (K key : missing.keySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (owners.containsKey(key)) {
                 if (debt != null) return null;
                 debt = key;

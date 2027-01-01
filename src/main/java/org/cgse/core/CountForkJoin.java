@@ -74,7 +74,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
     }
 
     private boolean advance() {
-        budget.check();
+        budget.charge(1);
         if (cursor < counts.length) {
             index(cursor++);
             return false;
@@ -97,7 +97,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
         }
         if (program.isEmpty()) return true;
         for (var goal : shell.remainingGoals().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (available(goal.getKey()).compareTo(goal.getValue()) < 0) return true;
         }
         counts = shell.restorePrefixAndCheck(model, counts);
@@ -118,7 +118,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
                 !recipe.reusableInputs().isEmpty()) return;
         K missing = null;
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (recipe.outputs().containsKey(input.getKey())) return;
             if (model.stock.getOrDefault(input.getKey(), 0L) >= input.getValue()) continue;
             if (missing != null) {
@@ -154,7 +154,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
         var recipe = model.recipes.get(id);
         K a = null, b = null;
         for (var input : recipe.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = input.getKey();
             if (recipe.outputs().containsKey(key)) return;
             if (model.stock.getOrDefault(key, 0L) >= input.getValue()) continue;
@@ -170,7 +170,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
         BigInteger copies = BigInteger.ZERO;
         boolean recycled = false;
         for (var output : recipe.outputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             K key = output.getKey();
             recycled |= split.inputs().containsKey(key);
             BigInteger deficit = shell.remainingGoals().getOrDefault(key, BigInteger.ZERO).subtract(available(key));

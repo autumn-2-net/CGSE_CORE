@@ -111,10 +111,10 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                 previewCounts = null;
             }
         } else if (previewRecipes != null && previewRecipes.hasNext()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             bindings.add(preview.recipes().get(previewRecipes.next()).binding());
         } else if (entry < entries.size()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             var recipe = entries.get(entry).recipe();
             if (input < recipe.inputs().size()) {
                 var choices = recipe.inputs().get(input).candidates();
@@ -152,10 +152,10 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                 if (entry == entries.size() && support != null && support.size() == entries.size()) support = null;
             }
         } else if (inventory.hasNext()) {
-            budget.compilationCheck(); var value = inventory.next(); reserve(96); supplied.put(value.getKey(), PlanningInventory.exactAmount(stock, value.getKey()));
+            budget.compilationCharge(1); var value = inventory.next(); reserve(96); supplied.put(value.getKey(), PlanningInventory.exactAmount(stock, value.getKey()));
             if (preview.initialExact().containsKey(value.getKey()) || seeds.containsKey(value.getKey())) include(value.getKey());
         } else if (!classified) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (missing == null) missing = preview.missingExact().entrySet().iterator();
             if (current == null && missing.hasNext()) { current = missing.next(); family = 0; }
             if (current != null) {
@@ -245,7 +245,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
      * hint is too small, try the original ceiling and bill only actual inputs.
      */
     private void fundTool() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         K original = tools.get(tool);
         var rule = toolChoices.get(original);
         // Prefer the fullest declared member of this exact family. A damaged
@@ -266,7 +266,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                     var batch = firings.next();
                     BigInteger width = BigInteger.ZERO;
                     for (var port : preview.recipes().get(batch.getKey()).inputs().entrySet()) {
-                        budget.compilationCheck();
+                        budget.compilationCharge(1);
                         if (!external.contains(port.getKey()) && rule.accepts(port.getKey()))
                             width = width.add(BigInteger.valueOf(port.getValue()));
                     }
@@ -324,7 +324,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
         if (!plan.status().executable()) return;
         Map<K, BigInteger> deficits = new ReceiptAmounts<>();
         for (var value : plan.initialExact().entrySet()) {
-            budget.compilationCheck();
+            budget.compilationCharge(1);
             if (external.contains(value.getKey())) continue;
             if (value.getValue().compareTo(supplied.getOrDefault(value.getKey(), BigInteger.ZERO)) > 0)
                 throw new IllegalStateException("Refill retry borrowed unavailable stock");

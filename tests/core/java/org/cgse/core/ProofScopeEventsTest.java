@@ -35,7 +35,7 @@ public final class ProofScopeEventsTest {
                 }
                 case "natural" -> {
                     var b = budget(1);
-                    b.compilationCheck();
+                    b.compilationCharge(1);
                     var work = create(b, GraphMode.ACYCLIC, true);
                     try {
                         check(work.step(), "Natural compilation limit did not terminate");
@@ -89,7 +89,7 @@ public final class ProofScopeEventsTest {
                 try { request.limited(cause); throw new AssertionError("Underfunded retry produced a plan"); }
                 catch (PlanningBudget.Exhausted error) { check(error == cause, "Primary stop was overwritten"); }
             } else {
-                b.compilationCheck();
+                b.compilationCharge(1);
                 try (var scheduler = new PlanningScheduler(1, 2, 16, 1_000_000)) {
                     try { scheduler.submit(request, b).get(5, TimeUnit.SECONDS); throw new AssertionError("No compilation cap"); }
                     catch (ExecutionException error) {

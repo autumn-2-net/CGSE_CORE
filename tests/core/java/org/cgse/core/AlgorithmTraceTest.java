@@ -31,7 +31,7 @@ public final class AlgorithmTraceTest {
         var first = q.add("A", "branch");
         var second = q.add("B", "branch");
         var intermediate = new long[]{1, 2, 3};
-        try (var turn = q.select().begin()) { b.check(); }
+        try (var turn = q.select().begin()) { b.charge(1); }
         try (var turn = q.select().begin()) {
             b.charge(2);
             b.attribute(intermediate);
@@ -103,7 +103,7 @@ public final class AlgorithmTraceTest {
         a.ready(true);
         var first = q.select();
         if (first != a) throw new AssertionError("discovery changed declaration order");
-        try (var turn = first.begin()) { b.check(); }
+        try (var turn = first.begin()) { b.charge(1); }
         a.ready(false);
         a.ready(true);
         q.finish();
@@ -124,7 +124,7 @@ public final class AlgorithmTraceTest {
         next.add("two", "two", 1000, 0);
         AnytimeQueue.Route route;
         try (var a = q.select().begin(); var active = next.select().begin()) {
-            b.check();
+            b.charge(1);
             route = active.route();
             next.finish();
             q.finish();
@@ -136,7 +136,7 @@ public final class AlgorithmTraceTest {
         var donation = new FutureTask<>(() -> {
             try (var receipt = route.enter(1000)) {
                 if (receipt.yielded()) throw new AssertionError("missing donated visit");
-                b.check();
+                b.charge(1);
                 if (!receipt.yielded()) throw new AssertionError("lost ancestor on another worker");
             }
             return true;
@@ -144,7 +144,7 @@ public final class AlgorithmTraceTest {
         new Thread(donation).start();
         donation.get(5, TimeUnit.SECONDS);
         var after = b.algorithmMetrics().instances();
-        b.check();
+        b.charge(1);
         if (!after.equals(b.algorithmMetrics().instances()) || b.searchWork() != 3)
             throw new AssertionError("retired or delayed receipt still accrues wait time");
     }
@@ -208,14 +208,14 @@ public final class AlgorithmTraceTest {
         second.ready(true);
         var future = new FutureTask<Void>(() -> {
             try (var timing = b.work(PlanningBudget.Phase.SOLVE); var turn = q.select().begin()) {
-                b.compilationCheck();
+                b.compilationCharge(1);
                 // The remote work is nested in another instance of the
                 // same strategy, after the first local ticket retired.
                 try (var donated = route.enter(2 * scale)) {
                     b.charge(2);
                     b.algorithmEvent(AlgorithmEvent.CONFLICT);
                 }
-                b.check();
+                b.charge(1);
             }
             return null;
         });

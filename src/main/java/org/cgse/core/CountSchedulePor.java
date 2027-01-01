@@ -102,7 +102,7 @@ final class CountSchedulePor<K> implements AutoCloseable {
         for (var requirement : action.required().entrySet()) {
             K key = requirement.getKey();
             if (model.external.contains(key)) continue;
-            budget.check();
+            budget.charge(1);
             if (held.getOrDefault(key, BigInteger.ZERO).compareTo(requirement.getValue()) < 0) return false;
         }
         return true;
@@ -110,7 +110,7 @@ final class CountSchedulePor<K> implements AutoCloseable {
 
     private void apply(SequenceSummary<K> action, BigInteger copies) {
         for (var delta : action.delta().entrySet()) if (!model.external.contains(delta.getKey())) {
-            budget.check();
+            budget.charge(1);
             K key = delta.getKey();
             held.put(key, ExactAmounts.addProduct(held.getOrDefault(key, BigInteger.ZERO), delta.getValue(), copies));
         }
@@ -242,7 +242,7 @@ final class CountSchedulePor<K> implements AutoCloseable {
             if (other == action && counts.get(other).equals(BigInteger.ONE)) continue;
             int support = 1024;
             for (var input : exactActions.get(other).required().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (model.external.contains(input.getKey())) continue;
                 BigInteger amount = held.getOrDefault(input.getKey(), BigInteger.ZERO).add(exactActions.get(action).delta(input.getKey()));
                 if (amount.compareTo(input.getValue()) < 0)
@@ -282,7 +282,7 @@ final class CountSchedulePor<K> implements AutoCloseable {
             Set<K> keys = new HashSet<>(model.recipes.get(i).inputs().keySet());
             keys.addAll(model.recipes.get(i).outputs().keySet());
             for (K key : keys) {
-                budget.check();
+                budget.charge(1);
                 Integer other = touched.putIfAbsent(key, i);
                 if (other != null) {
                     int a = component(root, i), b = component(root, other);
@@ -350,7 +350,7 @@ final class CountSchedulePor<K> implements AutoCloseable {
         for (var summary : summaries) {
             Map<K, BigInteger> need = new LinkedHashMap<>(), delta = new LinkedHashMap<>(), peak = new LinkedHashMap<>();
             for (K key : summary.keys()) {
-                budget.check();
+                budget.charge(1);
                 BigInteger change = summary.delta(key).negate();
                 BigInteger required = summary.required(key).add(summary.delta(key));
                 if (required.signum() > 0) need.put(key, required);

@@ -96,7 +96,8 @@ public final class SchedulerCancellationTransitionTest {
                 @Override public PlanningBudget activeBudget() { return active; }
                 @Override public TaskTransition resume(PlanningScheduler.Slice slice) {
                     if (visits.incrementAndGet() > 1) return TaskTransition.FINISHED;
-                    if (!slice.next()) throw new AssertionError("No initial admission");
+                    if (!slice.nextUncharged()) throw new AssertionError("No initial admission");
+                    slice.budget().charge(1);
                     active.reserve(32);
                     if (!control) {
                         if (mode.startsWith("external")) stop.set(true);

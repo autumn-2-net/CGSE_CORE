@@ -44,7 +44,7 @@ abstract class CountViewFacts implements AutoCloseable {
             result = new Coordinate[view.lower().length];
             var expressions = view.substitution().coordinates();
             for (int i = 0; i < expressions.size(); i++) {
-                budget.check();
+                budget.charge(1);
                 var expression = expressions.get(i);
                 if (expression.terms().size() != 1) continue;
                 var term = expression.terms().entrySet().iterator().next();
@@ -95,13 +95,13 @@ abstract class CountViewFacts implements AutoCloseable {
         var coordinates = view.substitution().coordinates();
         long bytes = 256L + words(row.upper());
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             int id = term.getKey();
             if (id < 0 || id >= coordinates.size()) return -1;
             var expression = coordinates.get(id);
             bytes += words(expression.constant()) + words(term.getValue());
             for (var coefficient : expression.terms().values()) {
-                budget.check();
+                budget.charge(1);
                 bytes += 512 + words(coefficient) + words(term.getValue());
             }
         }
@@ -111,7 +111,7 @@ abstract class CountViewFacts implements AutoCloseable {
     final long proofBytes(CountModelViews.View view) {
         long bytes = 1024L + 512L * view.rows().size() + 1024L * (view.shape().terms() + 2L * view.lower().length);
         if (view.substitution() != null) for (var expression : view.substitution().coordinates()) {
-            budget.check();
+            budget.charge(1);
             bytes += 1024L * (1L + expression.terms().size());
         }
         return bytes;

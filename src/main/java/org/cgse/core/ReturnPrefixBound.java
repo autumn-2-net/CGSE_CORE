@@ -41,7 +41,7 @@ final class ReturnPrefixBound<K> {
 
     boolean step() {
         for (int i = 0; i < 32 && !done; i++) {
-            model.budget.check();
+            model.budget.charge(1);
             if (sweep) {
                 var entry = byReturn.pollLastEntry();
                 if (entry == null) done = true;

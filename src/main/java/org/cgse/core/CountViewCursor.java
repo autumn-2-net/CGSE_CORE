@@ -192,7 +192,7 @@ class CountViewCursor {
             int side = models.nextBoundSide(liveBounds.next);
             if (side < 0) break;
             liveBounds.next = side;
-            budget.check();
+            budget.charge(1);
             var endpoint = models.changedBound(view, side);
             if (endpoint == null) continue;
             if (solver.learnBound(endpoint, liveBounds)) count++;
@@ -212,7 +212,7 @@ class CountViewCursor {
         if (suggested == null || suggested.length != domains.size()) return null;
         long bytes = 256L + 8L * suggested.length;
         for (int i = 0; i < suggested.length; i++) {
-            budget.check();
+            budget.charge(1);
             var value = suggested[i] == null ? domains.lower(i) : suggested[i];
             bytes += 48L + (value.bitLength() + 7L) / 8;
         }
@@ -221,7 +221,7 @@ class CountViewCursor {
             var point = suggested.clone();
             boolean moved = false;
             for (int i = 0; i < point.length; i++) {
-                budget.check();
+                budget.charge(1);
                 if (point[i] == null) point[i] = domains.lower(i);
                 else moved |= !point[i].equals(domains.lower(i));
                 if (point[i].compareTo(domains.lower(i)) < 0 ||
@@ -238,10 +238,10 @@ class CountViewCursor {
 
     private boolean satisfiesRows(BigInteger[] point, PlanningBudget budget) {
         for (var row : view.rows()) {
-            budget.check();
+            budget.charge(1);
             var total = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 var value = point[term.getKey()];
                 budget.operation(PlanningBudget.Operation.INTEGER, Math.max(value.bitLength(), term.getValue().bitLength()));
                 total = total.add(value.multiply(term.getValue()));

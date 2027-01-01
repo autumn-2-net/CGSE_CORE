@@ -33,12 +33,12 @@ final class StateScheduleRepair<K> implements AutoCloseable {
         boolean retained = false;
         try {
             long bytes = 512L + 128L * counts.size();
-            for (var count : counts.values()) { budget.check(); bytes += (count.bitLength() + 7L) / 8; }
+            for (var count : counts.values()) { budget.charge(1); bytes += (count.bitLength() + 7L) / 8; }
             if (!budget.tryReserve(bytes)) return null;
             work.memory = bytes;
             var active = new ArrayList<GraphRecipe<K>>();
             for (var value : counts.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (value.getValue().signum() <= 0) continue;
                 var recipe = recipes.get(value.getKey());
                 if (recipe.id().equals(preferred)) active.add(0, recipe); else active.add(recipe);
@@ -52,7 +52,7 @@ final class StateScheduleRepair<K> implements AutoCloseable {
             work.order = new int[active.size()];
             work.promoted = new boolean[active.size()];
             for (int i = 0; i < work.counts.length; i++) {
-                budget.check(); work.counts[i] = counts.get(active.get(i).id()); work.order[i] = i;
+                budget.charge(1); work.counts[i] = counts.get(active.get(i).id()); work.order[i] = i;
             }
             work.preferred = CountSchedule.preferred(work.model, work.counts, work.order, budget);
             retained = true;
@@ -104,7 +104,7 @@ final class StateScheduleRepair<K> implements AutoCloseable {
         // interference hints. Neither preference removes a legal execution.
         boolean changed = false;
         for (int i = 1; blocked != null && i < order.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (!model.recipes.get(order[i]).id().equals(blocked)) continue;
             int promote = order[i];
             // A recurring blocker cannot keep restarting the same greedy
@@ -132,7 +132,7 @@ final class StateScheduleRepair<K> implements AutoCloseable {
             index = new HashMap<>();
             successors = new HashMap<>();
             for (int i = 0; i < order.length; i++) {
-                budget.check(); index.put(model.recipes.get(i).id(), i);
+                budget.charge(1); index.put(model.recipes.get(i).id(), i);
             }
         }
         Integer from = index.get(before), to = index.get(after);
@@ -163,20 +163,20 @@ final class StateScheduleRepair<K> implements AutoCloseable {
         int[] position = new int[order.length], incoming = new int[order.length], ranked = new int[order.length];
         var ready = new PriorityQueue<Integer>();
         for (int i = 0; i < order.length; i++) {
-            budget.check(); position[order[i]] = i;
+            budget.charge(1); position[order[i]] = i;
         }
         for (var outgoing : successors.values()) for (int to : outgoing) {
-            budget.check(); incoming[to]++;
+            budget.charge(1); incoming[to]++;
         }
         for (int i = 0; i < order.length; i++) {
-            budget.check(); if (incoming[order[i]] == 0) ready.add(i);
+            budget.charge(1); if (incoming[order[i]] == 0) ready.add(i);
         }
         int filled = 0;
         while (!ready.isEmpty()) {
-            budget.check(); int next = order[ready.remove()];
+            budget.charge(1); int next = order[ready.remove()];
             ranked[filled++] = next;
             for (int to : successors.getOrDefault(next, Set.of())) {
-                budget.check(); if (--incoming[to] == 0) ready.add(position[to]);
+                budget.charge(1); if (--incoming[to] == 0) ready.add(position[to]);
             }
         }
         // A cycle in preferences says nothing about the physical order.

@@ -80,7 +80,7 @@ final class CountInduction<K> implements AutoCloseable {
                 return finish(BackwardCoverability.Result.UNKNOWN);
             memory = bytes;
             for (int i = 0; i < n; i++) {
-                budget.check();
+                budget.charge(1);
                 if (initial.get(i).signum() < 0 || goal.get(i).signum() < 0)
                     return finish(BackwardCoverability.Result.UNKNOWN);
             }
@@ -96,7 +96,7 @@ final class CountInduction<K> implements AutoCloseable {
         var before = new ArrayList<BigInteger>(n);
         var after = new ArrayList<BigInteger>(n);
         for (K key : keys) {
-            budget.check();
+            budget.charge(1);
             var in = BigInteger.valueOf(rule.inputs().getOrDefault(key, 0L));
             var out = BigInteger.valueOf(rule.outputs().getOrDefault(key, 0L));
             before.add(in);
@@ -138,7 +138,7 @@ final class CountInduction<K> implements AutoCloseable {
         if (result != null) return true;
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.checkpoint();
             if (problem == null) return capture();
             if (encoding == null) {
                 if (depth > maximumDepth(problem, false)) return finish(BackwardCoverability.Result.UNKNOWN);
@@ -167,7 +167,7 @@ final class CountInduction<K> implements AutoCloseable {
                     if (selected < 0) throw new IllegalStateException("Missing induction firing");
                     if (selected == recipes.size()) continue;
                     for (int k = 0; k < stock.size(); k++) {
-                        budget.check();
+                        budget.charge(1);
                         if (stock.get(k).compareTo(problem.inputs().get(selected).get(k)) < 0) throw new IllegalStateException("Induction prefix unavailable");
                         stock.set(k, stock.get(k).subtract(problem.inputs().get(selected).get(k)).add(problem.outputs().get(selected).get(k)));
                     }

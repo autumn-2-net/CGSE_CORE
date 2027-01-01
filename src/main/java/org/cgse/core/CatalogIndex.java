@@ -54,8 +54,7 @@ public final class CatalogIndex<K> {
 
     public boolean step(PlanningBudget budget) {
         if (result != null) { budget.checkCancellation(); return true; }
-        budget.compilationCheck();
-        var frozen = advance();
+        var frozen = advance(budget);
         if (frozen == null) return false;
         result = new GraphCompiler<>(frozen, frozen.producerIndex(), mode, verification, lifetime);
         return true;
@@ -66,12 +65,13 @@ public final class CatalogIndex<K> {
     static <K> GraphRecipeCatalog<K> direct(List<GraphRecipe<K>> catalog) {
         var builder = new CatalogIndex<>(catalog);
         GraphRecipeCatalog<K> result;
-        while ((result = builder.advance()) == null) {}
+        while ((result = builder.advance(null)) == null) {}
         return result;
     }
 
-    private GraphRecipeCatalog<K> advance() {
+    private GraphRecipeCatalog<K> advance(PlanningBudget budget) {
         if (cursor < catalog.size()) {
+            if (budget != null) budget.compilationCharge(1);
             GraphRecipe<K> recipe = catalog.get(cursor);
             if (outputs == null) {
                 if (!ids.add(recipe.id())) throw new IllegalArgumentException("Duplicate recipe ID: " + recipe.id());
@@ -96,10 +96,12 @@ public final class CatalogIndex<K> {
         } else {
             if (freezing == null) freezing = producers.entrySet().iterator();
             if (freezing.hasNext()) {
+                if (budget != null) budget.compilationCharge(1);
                 var entry = freezing.next();
                 var row = entry.getValue();
                 entry.setValue(row.size() == 1 ? List.of(row.get(0)) : Collections.unmodifiableList(row));
             } else {
+                if (budget != null) budget.checkpoint();
                 ids = null;
                 freezing = null;
                 return new GraphRecipeCatalog<>(catalog, producers, reads);

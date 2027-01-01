@@ -72,7 +72,7 @@ public final class SchedulerReleaseFenceTest {
                 Supplier<Integer> child = () -> {
                     if (budget.reservedBytes() != 64 || pool.used() != 64 || releases.get() != 0)
                         throw new AssertionError("Supplier lost its workspace after " + action);
-                    budget.check();
+                    budget.charge(1);
                     return returned.incrementAndGet();
                 };
                 // One worker keeps all suppliers queued until this transition returns.

@@ -23,12 +23,12 @@ final class CountLastOutput {
         try {
             var groups = new LinkedHashMap<Integer, List<Integer>>();
             for (int row = 0; row < rows; row++) {
-                budget.check();
+                budget.charge(1);
                 int group = topology.component(model.rowKeys.get(row));
                 if (group > 0) groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(row);
             }
             for (var pool : groups.values()) {
-                budget.check();
+                budget.charge(1);
                 if (pool.size() < 2) continue;
                 var guard = condition(model, pool, raw, trimmed, budget);
                 if (guard != null) {
@@ -48,13 +48,13 @@ final class CountLastOutput {
         var keys = new HashSet<K>();
         BigInteger stock = BigInteger.ZERO;
         for (int r : rows) {
-            budget.check();
+            budget.charge(1);
             K key = model.rowKeys.get(r);
             keys.add(key);
             // The terminal reservation is not an opening debit.
             stock = stock.add(PlanningInventory.exactAmount(model.stock, key));
             for (var term : model.constraints.get(r).terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 terms.merge(term.getKey(), term.getValue(), BigInteger::add);
             }
         }
@@ -67,7 +67,7 @@ final class CountLastOutput {
         int anchor = -1;
         BigInteger a = BigInteger.ZERO, b = BigInteger.ZERO;
         for (var it = terms.entrySet().iterator(); it.hasNext();) {
-            budget.check();
+            budget.charge(1);
             var item = it.next();
             int i = item.getKey();
             BigInteger d = item.getValue();
@@ -78,7 +78,7 @@ final class CountLastOutput {
             if (d.signum() > 0) {
                 BigInteger credit = BigInteger.ZERO;
                 for (var entry : model.recipes.get(i).executionOutputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     if (keys.contains(entry.getKey())) credit = credit.add(BigInteger.valueOf(entry.getValue()));
                 }
                 if (credit.signum() == 0) {
@@ -100,7 +100,7 @@ final class CountLastOutput {
         if (a.min(b).compareTo(upper) <= 0) return null;
         // Keep inactive columns only when covered by the same argument.
         for (var entry : returns.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (entry.getValue().compareTo(threshold) < 0) terms.remove(entry.getKey());
         }
         return new CountGuard(anchor, new ExactLinearProgram.Constraint(terms, upper));

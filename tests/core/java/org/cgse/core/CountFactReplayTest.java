@@ -152,7 +152,7 @@ public final class CountFactReplayTest {
         }
         try (var current = RecipeCountModel.create(compiler, "out", 1, stock, Map.of(), Set.of(), Set.of(), false, owner)) {
             var read = budget(1, 0);
-            read.check();
+            read.charge(1);
             var matches = compiler.countSessions.reuse(current, read, hint -> {
                 throw new AssertionError("Unchanged exclusion was marked for translation");
             });

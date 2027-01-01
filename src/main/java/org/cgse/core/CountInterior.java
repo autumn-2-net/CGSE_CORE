@@ -91,7 +91,7 @@ final class CountInterior implements AutoCloseable {
         }
         if (margin != Margin.KERNEL && cursor < source.size() + dimension) {
             int i = cursor++ - source.size();
-            budget.check();
+            budget.charge(1);
             if (high[i] != null) {
                 var rhs = high[i].subtract(low[i]);
                 if (margin == Margin.BOX) {
@@ -106,7 +106,7 @@ final class CountInterior implements AutoCloseable {
         if (result.point() == null) return true;
         var point = new BigInteger[dimension];
         for (int j = 0; j < dimension; j++) {
-            budget.check();
+            budget.charge(1);
             double x = Math.scalb(result.point()[j], exponent);
             if (!Double.isFinite(x) || Math.abs(x) >= 0x1.0p63) return true;
             point[j] = low[j].add(BigInteger.valueOf(Math.round(x))).max(low[j]);

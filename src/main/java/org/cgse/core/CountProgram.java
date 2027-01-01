@@ -37,10 +37,10 @@ final class CountProgram<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.check();
         if (!available()) return true;
         if (!indexed) {
             if (cursor < counts.length) {
+                budget.charge(1);
                 var n = ExactAmounts.of(counts[cursor]);
                 if (n.signum() != 0) {
                     columns[active++] = cursor;
@@ -52,6 +52,7 @@ final class CountProgram<K> implements AutoCloseable {
             }
             // A set bit contributes one batch. Each bit plane can introduce
             // one sequence with a child array and a doubling opcode.
+            budget.charge(1);
             long planes = bit + 1L;
             if (leaves > Long.MAX_VALUE / 128L - planes || !grow(128L * (leaves + planes))) {
                 close();
@@ -71,10 +72,12 @@ final class CountProgram<K> implements AutoCloseable {
             cursor = 0;
         }
         if (cursor < active) {
+            budget.charge(1);
             int column = columns[cursor++];
             if (counts[column].testBit(bit)) children.add(new PlanStep.Batch(recipes.get(column).id(), 1));
             return false;
         }
+        budget.charge(1);
         program = children.size() == 1 ? children.get(0) : FrozenPlanSteps.owned(children);
         children = null;
         return --bit < 0;

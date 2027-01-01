@@ -77,7 +77,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
         long preparationStarted = budget.threadTicks();
         try {
             for (int i = 0; i < recipes; ++i) {
-                budget.check();
+                budget.charge(1);
                 // Unit firings cannot certify closure when configurations are consumed per push.
                 if (model.recipes.get(i).batchSensitiveInputs()) {
                     close();
@@ -91,7 +91,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
             goals = new BigInteger[(int) size];
             var stock = new ArrayList<BigInteger>((int) size);
             for (int k = 0; k < model.keys.size(); k++) {
-                budget.check();
+                budget.charge(1);
                 K key = model.keys.get(k);
                 boolean supplied = model.external.contains(key);
                 stock.add(supplied ? BigInteger.ZERO : PlanningInventory.exactAmount(model.stock, key));
@@ -99,7 +99,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
             }
             for (K key : productionKeys) {
                 int k = stock.size();
-                budget.check();
+                budget.charge(1);
                 goals[k] = model.productionGoals.get(key);
                 stock.add(BigInteger.ZERO);
             }
@@ -123,7 +123,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
         if (result != null) return true;
         long before = budget.threadTicks();
         try {
-            budget.check();
+            budget.charge(1);
             if (tracing != null) return trace();
             if (projecting != null) return projectMaterial();
             if (active == null) {
@@ -188,7 +188,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
     private BigInteger repeatCount(List<BigInteger> next) {
         BigInteger copies = BigInteger.ONE;
         for (int k = 0; k < goals.length; ++k) {
-            budget.check();
+            budget.charge(1);
             BigInteger delta = next.get(k).subtract(initial.get(k));
             if (delta.signum() < 0) return null;
             BigInteger gap = goals[k].subtract(initial.get(k));
@@ -260,7 +260,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
     private List<BigInteger> successor(List<BigInteger> marking, int recipe) {
         var arc = model.recipes.get(recipe);
         for (var input : arc.inputs().entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!model.external.contains(input.getKey()) &&
                     marking.get(model.ids.get(input.getKey())).compareTo(BigInteger.valueOf(input.getValue())) < 0)
                 return null;
@@ -280,7 +280,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
     }
 
     private void apply(GraphRecipe<K> recipe, K key, List<BigInteger> next) {
-        budget.check();
+        budget.charge(1);
         Integer index = model.ids.get(key);
         if (index == null || model.external.contains(key)) return;
         next.set(index, next.get(index).add(RecipeCountModel.delta(recipe, key)));
@@ -293,18 +293,18 @@ final class CountSupportSearch<K> implements AutoCloseable {
         // are never enabled here cannot repair its missing startup sequence.
         var recipe = model.recipes.get(recipeId);
         for (var input : recipe.inputs().entrySet()) if (!model.external.contains(input.getKey())) {
-            budget.check();
+            budget.charge(1);
             if (marking.get(model.ids.get(input.getKey())).compareTo(BigInteger.valueOf(input.getValue())) < 0) return null;
         }
         budget.charge(marking.size());
         var next = new ArrayList<>(marking);
         for (var input : recipe.inputs().entrySet()) if (!model.external.contains(input.getKey())) {
-            budget.check();
+            budget.charge(1);
             int key = model.ids.get(input.getKey());
             next.set(key, next.get(key).subtract(BigInteger.valueOf(input.getValue())));
         }
         for (var output : recipe.outputs().entrySet()) if (!model.external.contains(output.getKey())) {
-            budget.check();
+            budget.charge(1);
             Integer key = model.ids.get(output.getKey());
             if (key != null) next.set(key, next.get(key).add(BigInteger.valueOf(output.getValue())));
         }
@@ -316,13 +316,13 @@ final class CountSupportSearch<K> implements AutoCloseable {
         Arrays.fill(gains, BigInteger.ONE);
         for (var recipe : model.recipes) {
             for (K key : recipe.outputs().keySet()) {
-                budget.check();
+                budget.charge(1);
                 Integer id = model.ids.get(key);
                 if (id != null && !model.external.contains(key))
                     gains[id] = gains[id].max(RecipeCountModel.delta(recipe, key));
             }
             for (int p = 0; p < productionKeys.size(); ++p) {
-                budget.check();
+                budget.charge(1);
                 int k = model.keys.size() + p;
                 long amount = recipe.executionOutputs().getOrDefault(productionKeys.get(p), 0L);
                 gains[k] = gains[k].max(BigInteger.valueOf(amount));
@@ -334,7 +334,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
     private BigInteger distance(List<BigInteger> marking) {
         BigInteger result = BigInteger.ZERO;
         for (int k = 0; k < goals.length; k++) {
-            budget.check();
+            budget.charge(1);
             BigInteger gap = goals[k].subtract(marking.get(k));
             if (gap.signum() > 0) result = result.max(CheckedAmounts.ceilDiv(gap, gains[k]));
         }
@@ -343,7 +343,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
 
     private boolean goal(List<BigInteger> marking) {
         for (int k = 0; k < goals.length; k++) {
-            budget.check();
+            budget.charge(1);
             if (marking.get(k).compareTo(goals[k]) < 0) return false;
         }
         return true;
@@ -351,7 +351,7 @@ final class CountSupportSearch<K> implements AutoCloseable {
 
     private boolean materialGoal(List<BigInteger> marking) {
         for (int k = 0; k < model.keys.size(); k++) {
-            budget.check();
+            budget.charge(1);
             if (marking.get(k).compareTo(goals[k]) < 0) return false;
         }
         return true;

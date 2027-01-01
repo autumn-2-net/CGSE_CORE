@@ -128,6 +128,7 @@ final class CountCreditProof<K> implements AutoCloseable {
 
     // The caller charges every advance and owns the search allowance.
     void advance() {
+        if (phase != Phase.SOLVE && phase != Phase.DONE) budget.charge(1);
         switch (phase) {
             case INDEX -> index();
             case TERMS -> insert();
@@ -143,7 +144,7 @@ final class CountCreditProof<K> implements AutoCloseable {
                 index = 0;
                 phase = Phase.CHECK;
             }
-            case CHECK -> check();
+            case CHECK -> checkRow();
             default -> throw new IllegalStateException();
         }
     }
@@ -416,7 +417,7 @@ final class CountCreditProof<K> implements AutoCloseable {
     // Substitute in reverse order. Each removed price is initially
     // zero, so evaluating its leaf gives just the other terms. Once
     // lifted, recheck every original inequality, including the leaves.
-    private void check() {
+    private void checkRow() {
         if (index == rows.length) {
             success = true;
             phase = Phase.DONE;

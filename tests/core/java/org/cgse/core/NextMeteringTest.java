@@ -15,7 +15,7 @@ public final class NextMeteringTest {
         plain.enableMetrics();
         check(plain.independentSolve(() -> false).metricsEnabled(), "observed request lost retry attribution");
         plain.phase(PlanningBudget.Phase.SNAPSHOT);
-        plain.compilationCheck();
+        plain.compilationCharge(1);
         check(plain.pipelineMetrics().costs().get(new PlanningCostTrace.Context(UNATTRIBUTED, SNAPSHOT))
                 .compilationTicks() == 16, "plain attribution");
         var budget = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0);
@@ -23,13 +23,13 @@ public final class NextMeteringTest {
         budget.phase(PlanningBudget.Phase.SNAPSHOT);
         budget.compilationScan();
         budget.phase(PlanningBudget.Phase.BUILD);
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         budget.reserve(64);
         budget.release(64);
         try (var counts = budget.trace(INTEGER_COUNTS, SEARCH)) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             try (var scheduling = budget.trace(SCHEDULE)) {
-                budget.check();
+                budget.charge(1);
                 throw new AssertionError("expected schedule exhaustion");
             }
         } catch (PlanningBudget.Exhausted failure) {
@@ -54,7 +54,7 @@ public final class NextMeteringTest {
         check(budget.nextMetrics().lastLimit().context().stage() == SCHEDULE, "independent attempts");
         var verified = retry.independentSolve(() -> false);
         try (var validation = verified.trace(INTEGER_COUNTS, VERIFY)) {
-            verified.check();
+            verified.charge(1);
             verified.observeCandidate(PlanningBudget.CandidateOrigin.INTEGER_COUNTS)
                     .finish(PlanningBudget.CandidateOutcome.ACCEPTED);
         }

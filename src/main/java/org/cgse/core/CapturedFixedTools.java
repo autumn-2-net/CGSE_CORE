@@ -52,7 +52,7 @@ final class CapturedFixedTools<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.compilationCheck();
+        budget.compilationCharge(1);
         if (bytes == 0 && !reserve(256L + 24L * sources.size())) return true;
         if (selected.size() == sources.size()) return true;
         var source = sources.get(selected.size());

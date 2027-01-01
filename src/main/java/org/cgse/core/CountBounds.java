@@ -390,7 +390,7 @@ final class CountBounds implements AutoCloseable {
             }
             var row = rows.get(cursor);
             if (terms.hasNext()) {
-                budget.check();
+                budget.charge(1);
                 var term = terms.next();
                 opposite.put(term.getKey(), term.getValue().negate());
                 if (distinct != null) {
@@ -463,7 +463,7 @@ final class CountBounds implements AutoCloseable {
         var row = rows.get(r);
         var terms = new ArrayList<>(row.terms().entrySet());
         for (int i = 0; i < terms.size(); i++) for (int j = i + 1; j < terms.size(); j++) {
-            budget.check();
+            budget.charge(1);
             var a = terms.get(i);
             var b = terms.get(j);
             BigInteger gcd = a.getValue().gcd(b.getValue());
@@ -615,7 +615,7 @@ final class CountBounds implements AutoCloseable {
                 case POSTINGS -> {
                     // A cancelling capacity must match at least its anchor.
                     if (cursor < capacities.size()) {
-                        budget.check();
+                        budget.charge(1);
                         int anchor = rows.get(capacities.get(cursor)).terms().keySet().iterator().next();
                         next[cursor] = head[anchor];
                         head[anchor] = ++cursor;
@@ -660,7 +660,7 @@ final class CountBounds implements AutoCloseable {
                 if (explain) union(reason, rowReasons.get(r));
                 terms = row.terms().entrySet().iterator();
             }
-            budget.check();
+            budget.charge(1);
             var term = terms.next();
             sum.merge(term.getKey(), term.getValue(), BigInteger::add);
             if (terms.hasNext()) return false;
@@ -695,7 +695,7 @@ final class CountBounds implements AutoCloseable {
                 first = row.terms().keySet().iterator().next();
                 terms = row.terms().entrySet().iterator();
             }
-            budget.check();
+            budget.charge(1);
             int key = terms.next().getKey();
             int a = IndexForest.root(parent, first), b = IndexForest.root(parent, key);
             parent[a] = b;
@@ -711,7 +711,7 @@ final class CountBounds implements AutoCloseable {
             }
             int from = -1, to = -1;
             for (var term : row.terms().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (term.getValue().signum() < 0) from = term.getKey();
                 else to = term.getKey();
             }
@@ -744,7 +744,7 @@ final class CountBounds implements AutoCloseable {
             boolean advance() {
                 if (remaining == null) {
                     if (!keys.hasNext()) return true;
-                    budget.check();
+                    budget.charge(1);
                     from = keys.next();
                     var id = transitions.get(from);
                     if (id == null || !visited.add(from)) return false;
@@ -760,13 +760,13 @@ final class CountBounds implements AutoCloseable {
                 var term = remaining.next();
                 if (term.getKey() != from) {
                     if (a.equals(BigInteger.ONE)) budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    else budget.check();
+                    else budget.charge(1);
                     output.put(term.getKey(), term.getValue().multiply(a));
                 }
                 if (remaining.hasNext()) return false;
                 remaining = null;
                 for (var entry : rows.get(flow).terms().entrySet()) if (entry.getKey() != from) {
-                    budget.check();
+                    budget.charge(1);
                     output.merge(entry.getKey(), entry.getValue().multiply(b), BigInteger::add);
                 }
                 var rhs = source.upper().multiply(a);
@@ -812,13 +812,13 @@ final class CountBounds implements AutoCloseable {
                     }
                     case MATCHES -> {
                         if (link >= 0) {
-                            budget.check();
+                            budget.charge(1);
                             matches.set(link);
                             link = next[link] - 1;
                         } else if (entries.hasNext()) {
                             var entry = entries.next();
                             if (entry.getValue().signum() < 0) {
-                                budget.check();
+                                budget.charge(1);
                                 link = head[entry.getKey()] - 1;
                             } else budget.operation(PlanningBudget.Operation.SCAN, 0);
                         } else if (matches.isEmpty()) nextSource();
@@ -848,7 +848,7 @@ final class CountBounds implements AutoCloseable {
                         }
                     }
                     case CHECK -> {
-                        budget.check();
+                        budget.charge(1);
                         var term = entries.next();
                         var value = residue.get(term.getKey());
                         if (value == null || value.signum() >= 0) {
@@ -887,7 +887,7 @@ final class CountBounds implements AutoCloseable {
                         }
                     }
                     case SCALE -> {
-                        budget.check();
+                        budget.charge(1);
                         var term = entries.next();
                         term.setValue(term.getValue().multiply(denominator));
                         if (!entries.hasNext()) step = Step.GROUP;
@@ -1225,7 +1225,7 @@ final class CountBounds implements AutoCloseable {
     }
 
     private ExactLinearProgram.Constraint normalized(ExactLinearProgram.Constraint row) {
-        for (BigInteger ignored : row.terms().values()) budget.check();
+        budget.charge(row.terms().size());
         return CountReduction.normalize(row);
     }
 
@@ -1247,8 +1247,8 @@ final class CountBounds implements AutoCloseable {
             budget.checkpoint();
             return advanceElimination();
         }
-        budget.check();
         if (conflictCursor < checking.size()) {
+            budget.charge(1);
             int scanned = conflictCursor;
             boolean done = propagateConflict(checking.get(scanned));
             if (blocked) return true;
@@ -1370,7 +1370,7 @@ final class CountBounds implements AutoCloseable {
                     }
                 } else if (slack == null) {
                     if (terms.hasNext()) {
-                        budget.check();
+                        budget.charge(1);
                         var term = terms.next();
                         int v = term.getKey();
                         boolean negative = term.getValue().signum() < 0;
@@ -1396,7 +1396,7 @@ final class CountBounds implements AutoCloseable {
                     }
                 } else if (unknown >= 0) {
                     // Only this negative term has a finite residual.
-                    budget.check();
+                    budget.charge(1);
                     int v = unknown;
                     unknown = -1;
                     if (slack.signum() >= 0 && lower[v].signum() >= 0) return done();
@@ -1404,7 +1404,7 @@ final class CountBounds implements AutoCloseable {
                     if (next.compareTo(lower[v]) <= 0) return done();
                     if (tighten(v, false, next, true)) return true;
                 } else {
-                    budget.check();
+                    budget.charge(1);
                     var term = terms.next();
                     int v = term.getKey();
                     var next = tightenedEnd(slack, term.getValue(), lower[v], upper[v]);
@@ -1511,7 +1511,7 @@ final class CountBounds implements AutoCloseable {
     static boolean holds(ExactLinearProgram.Constraint row, BigInteger[] point, PlanningBudget budget) {
         var sum = BigInteger.ZERO;
         for (var term : row.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             sum = CountBounds.addProduct(sum, term.getValue(), point[term.getKey()]);
         }
         return sum.compareTo(row.upper()) <= 0;
@@ -1607,7 +1607,7 @@ final class CountBounds implements AutoCloseable {
     private BitSet support(CountConflict.Propagation consequence) {
         var reason = new BitSet();
         for (var premise : consequence.premises()) for (var term : premise.terms().entrySet()) {
-            budget.check();
+            budget.charge(1);
             union(reason, term.getValue().signum() > 0 ? upperReasons[term.getKey()] : lowerReasons[term.getKey()]);
         }
         return reason;
@@ -1635,7 +1635,7 @@ final class CountBounds implements AutoCloseable {
         memory += bytes;
         var reasons = explain && assumptionStart < originalRows.size()
                 ? new CountLowerCycle.Reasons(rowReasons, lowerReasons, upperReasons) : null;
-        lowerCycle = new CountLowerCycle(rows, lower, upper, budget, budget::check, reasons);
+        lowerCycle = new CountLowerCycle(rows, lower, upper, budget, () -> budget.charge(1), reasons);
     }
 
     private void enqueue(int row) {
@@ -1687,7 +1687,7 @@ final class CountBounds implements AutoCloseable {
                     }
                     case FRONTIER -> {
                         if (columns != null && columns.hasNext()) {
-                            budget.check();
+                            budget.charge(1);
                             variables.add(columns.next());
                         } else if (frontier.hasNext()) {
                             columns = rows.get(frontier.next()).terms().keySet().iterator();
@@ -1705,7 +1705,7 @@ final class CountBounds implements AutoCloseable {
                     case EDGES -> {
                         var edges = affected.get(variable);
                         if (cursor < edges.size()) {
-                            budget.check();
+                            budget.charge(1);
                             int edge = edges.get(cursor++);
                             int row = edge < 0 ? ~edge : edge;
                             if (!retired.get(row) && rows.get(row).terms().size() >= 2)
@@ -1722,7 +1722,7 @@ final class CountBounds implements AutoCloseable {
                             cursor = 0;
                             phase = Phase.RETIRE;
                         } else if (pair == null) {
-                            budget.check();
+                            budget.charge(1);
                             pair = new Combination(rows.get(positive.get(first)), rows.get(negative.get(second)), variable);
                         } else if (pair.advance()) {
                             var row = pair.result;
@@ -1791,7 +1791,7 @@ final class CountBounds implements AutoCloseable {
 
         boolean advance() {
             if (dividing != null) {
-                budget.check();
+                budget.charge(1);
                 var entry = dividing.next();
                 output.add(entry.getKey(), entry.getValue().divide(gcd));
                 if (dividing.hasNext()) return false;
@@ -1801,12 +1801,12 @@ final class CountBounds implements AutoCloseable {
             int key = x == null ? y.getKey() : y == null ? x.getKey() : Math.min(x.getKey(), y.getKey());
             BigInteger value = BigInteger.ZERO;
             if (x != null && x.getKey() == key) {
-                budget.check();
+                budget.charge(1);
                 value = x.getValue().multiply(a);
                 x = left.hasNext() ? left.next() : null;
             }
             if (y != null && y.getKey() == key) {
-                budget.check();
+                budget.charge(1);
                 value = value.add(y.getValue().multiply(b));
                 y = right.hasNext() ? right.next() : null;
             }

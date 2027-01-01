@@ -55,7 +55,7 @@ final class CountDemandOrbit implements AutoCloseable {
             width = 0;
             ready.clear();
             ready.or(queued);
-            for (int i : pending) { budget.check(); order[width++] = i; }
+            for (int i : pending) { budget.charge(1); order[width++] = i; }
         }
         touched.set(row);
         return false;
@@ -63,13 +63,13 @@ final class CountDemandOrbit implements AutoCloseable {
 
     private boolean matches(BigInteger[] debts, ArrayDeque<Integer> pending, BitSet queued) {
         for (int i = 0; i < debts.length; i++) {
-            budget.check();
+            budget.charge(1);
             int cmp = debts[i].compareTo(point[i]);
             if (cmp > 0 || cmp < 0 && (touched.get(i) || point[i].signum() > 0)) return false;
         }
         if (pending.size() != width || !ready.equals(queued)) return false;
         int at = 0;
-        for (int i : pending) { budget.check(); if (order[at++] != i) return false; }
+        for (int i : pending) { budget.charge(1); if (order[at++] != i) return false; }
         return true;
     }
 

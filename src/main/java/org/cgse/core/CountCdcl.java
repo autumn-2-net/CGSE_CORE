@@ -1017,7 +1017,7 @@ final class CountCdcl implements CountCursor.Learning {
     }
 
     private void charge() {
-        budget.check();
+        budget.charge(1);
         work++;
     }
 
@@ -1059,18 +1059,18 @@ final class CountCdcl implements CountCursor.Learning {
     int copyBooleanConflicts(int variables, long[] masks, long[] ones) {
         if (values.length != variables || variables > 64 || masks.length != ones.length || masks.length == 0 || masks.length > 64) return 0;
         for (int i = 0; i < values.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (lower[i].signum() != 0 || !upper[i].equals(BigInteger.ONE)) return 0;
         }
         Comparator<Clause> order = (a, b) -> {
-            budget.check();
+            budget.charge(1);
             int compared = Integer.compare(a.literals.length, b.literals.length);
             if (compared == 0) compared = Integer.compare(a.lbd, b.lbd);
             return compared != 0 ? compared : Long.compare(b.used, a.used);
         };
         var best = new PriorityQueue<Clause>(Math.max(1, masks.length), order.reversed());
         for (int at = clauses.size() - 1; at >= 0; at--) {
-            budget.check();
+            budget.charge(1);
             var clause = clauses.get(at);
             if (!clause.learned || clause.deleted) continue;
             if (best.size() < masks.length) best.add(clause);
@@ -1083,7 +1083,7 @@ final class CountCdcl implements CountCursor.Learning {
         pairs: for (int literal = 0; literal < watches.size(); literal++) {
             for (var entry : watches.get(literal)) {
                 if (best.size() == masks.length && best.peek().literals.length <= 2) break pairs;
-                budget.check();
+                budget.charge(1);
                 if (!(entry instanceof int[] pair) || literal != Math.min(pair[0], pair[1]))
                     continue;
                 var clause = new Clause(pair, true, 2);
@@ -1096,7 +1096,7 @@ final class CountCdcl implements CountCursor.Learning {
             var clause = best.remove();
             long mask = 0, selected = 0;
             for (int literal : clause.literals) {
-                budget.check();
+                budget.charge(1);
                 long bit = 1L << (literal / 2);
                 mask |= bit;
                 if ((literal & 1) == 0) selected |= bit;

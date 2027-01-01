@@ -64,7 +64,7 @@ final class SeedLaunch {
         }
 
         T next() {
-            budget.check();
+            budget.charge(1);
             while (ready.isEmpty()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 var node = reached.get(cursor++);
@@ -102,14 +102,14 @@ final class SeedLaunch {
         var unique = new HashMap<K, GraphRecipe<K>>();
         GraphRecipe<K> first = null;
         for (var r : actions) {
-            budget.check();
+            budget.charge(1);
             long before = r.inputs().getOrDefault(target, 0L);
             if (r.outputs().getOrDefault(target, 0L) > before) {
                 if (first != null) return BigInteger.ZERO;
                 first = r;
             } else {
                 for (var credit : r.outputs().entrySet()) {
-                    budget.check();
+                    budget.charge(1);
                     K key = credit.getKey();
                     if (external.contains(key) || credit.getValue() <= r.inputs().getOrDefault(key, 0L)) continue;
                     unique.put(key, unique.containsKey(key) ? null : r);
@@ -142,7 +142,7 @@ final class SeedLaunch {
             var times = counts.getOrDefault(r, BigInteger.ZERO);
             var refund = r == first ? r.reusableInputs() : r.outputs();
             for (var debit : r.inputs().entrySet()) {
-                budget.check();
+                budget.charge(1);
                 K input = debit.getKey();
                 long loss = debit.getValue() - refund.getOrDefault(input, 0L);
                 if (loss <= 0) continue;
@@ -182,7 +182,7 @@ final class SeedLaunch {
         var consumers = new HashMap<K, List<K>>();
         var routes = new HashMap<K, List<GraphRecipe<K>>>();
         for (var r : actions) {
-            budget.check();
+            budget.charge(1);
             K head = null;
             for (var entry : r.outputs().entrySet()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
@@ -237,7 +237,7 @@ final class SeedLaunch {
         // The first gain must pay its physical inputs simultaneously.
         BigInteger least = null;
         for (var r : actions) {
-            budget.check();
+            budget.charge(1);
             var cost = dot(r.inputs(), prices, budget);
             if (r.outputs().getOrDefault(target, 0L) > r.inputs().getOrDefault(target, 0L)) {
                 cost = cost.subtract(dot(r.reusableInputs(), prices, budget));
@@ -247,7 +247,7 @@ final class SeedLaunch {
         }
         if (least == null) return BigInteger.ZERO;
         for (var p : prices.entrySet()) {
-            budget.check();
+            budget.charge(1);
             if (!target.equals(p.getKey()))
                 least = least.subtract(supply.getOrDefault(p.getKey(), BigInteger.ZERO).multiply(p.getValue()));
         }
@@ -257,7 +257,7 @@ final class SeedLaunch {
     private static <K> BigInteger dot(Map<K, Long> ports, Map<K, BigInteger> prices, PlanningBudget budget) {
         var value = BigInteger.ZERO;
         for (var p : ports.entrySet()) {
-            budget.check();
+            budget.charge(1);
             var rate = prices.get(p.getKey());
             if (rate != null) value = value.add(rate.multiply(BigInteger.valueOf(p.getValue())));
         }

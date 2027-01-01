@@ -81,7 +81,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
     }
 
     private void apply(int id, BigInteger q, K key, long debit) {
-        budget.check();
+        budget.charge(1);
         var m = materials.get(key);
         if (m == null || m.index < 0) return;
         var g = m.terms.getOrDefault(id, ZERO);
@@ -117,7 +117,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
             var gx = ZERO;
             var gy = ZERO;
             for (var supplier : suppliers) {
-                budget.check();
+                budget.charge(1);
                 if (!gx.equals(BigInteger.ONE)) gx = gx.gcd(supplier.x());
                 if (!gy.equals(BigInteger.ONE)) gy = gy.gcd(supplier.y());
                 if (gx.equals(BigInteger.ONE) && (y < 0 || gy.equals(BigInteger.ONE))) break;
@@ -128,7 +128,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
 
         void gather(BalancedFlow.Material<K> row, boolean second) {
             for (var t : row.terms.entrySet()) {
-                budget.check();
+                budget.charge(1);
                 if (t.getValue().signum() <= 0) continue;
                 int id = t.getKey();
                 var a = order.get(x).terms.getOrDefault(id, ZERO);
@@ -144,7 +144,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
             if (tried == null) return;
             if (shifted) {
                 for (var column : suppliers) {
-                    budget.check();
+                    budget.charge(1);
                     point[column.id()] = null;
                 }
             } else {
@@ -153,7 +153,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
                 if (tried.third() >= 0) point[tried.third()] = null;
             }
             while (undo.size() > mark) {
-                budget.check();
+                budget.charge(1);
                 var old = undo.remove(undo.size() - 1);
                 update(old.row, old.before);
             }
@@ -184,7 +184,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
             var dx = debt.x();
             var dy = debt.y();
             for (var c : suppliers) {
-                budget.check();
+                budget.charge(1);
                 dx = dx.subtract(c.x());
                 dy = dy.subtract(c.y());
                 if (dx.signum() < 0 || dy.signum() < 0) return true;
@@ -265,7 +265,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
         if (closed) return true;
         if (memory == 0) {
             while (measured < order.size()) {
-                budget.check();
+                budget.charge(1);
                 arcs += order.get(measured++).terms.size();
                 if (budget.yieldRequested()) return false;
             }
@@ -316,7 +316,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
     private void chooseRows() {
         int x = -1, y = -1;
         for (int i = open.nextSetBit(0); i >= 0; i = open.nextSetBit(i + 1)) {
-            budget.check();
+            budget.charge(1);
             int cost = order.get(i).terms.size();
             if (x < 0 || cost < order.get(x).terms.size()) { y = x; x = i; }
             else if (y < 0 || cost < order.get(y).terms.size()) y = i;
@@ -330,7 +330,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
     private boolean eligible() {
         bill.clear();
         for (var m : order) {
-            budget.check();
+            budget.charge(1);
             if (!m.raw || need[m.index].compareTo(stock[m.index]) <= 0) continue;
             if (!preview || triedPricing || m.perPush) return false;
             bill.put(m.key, need[m.index].subtract(stock[m.index]));
@@ -376,7 +376,7 @@ final class CountPairedDemand<K> implements AutoCloseable {
     PlanStep witness() { return witness; }
     void bindings(Map<String, GraphRecipe<K>> bindings) {
         for (int i = 0; i < point.length; i++) {
-            budget.check();
+            budget.charge(1);
             if (point[i] != null) {
                 var recipe = recipes.apply(i);
                 bindings.put(recipe.id(), recipe);

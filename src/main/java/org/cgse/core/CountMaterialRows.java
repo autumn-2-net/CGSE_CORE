@@ -101,13 +101,13 @@ final class CountMaterialRows<K> {
     private void add(K key) {
         var id = model.ids.get(key);
         if (id == null || model.external.contains(key)) {
-            budget.check();
+            budget.charge(1);
             return;
         }
         if (builders[id] == null) {
             budget.operation(PlanningBudget.Operation.INTEGER, 0);
             builders[id] = new ExactLinearProgram.RowBuilder();
-        } else budget.check();
+        } else budget.charge(1);
         var value = indexed == null ? RecipeCountModel.coefficient(model.recipes.get(column), key) :
                 indexed.changes()[offset].negate();
         if (value.signum() != 0) builders[id].add(column, value);
@@ -121,7 +121,7 @@ final class CountMaterialRows<K> {
     private void balanceCharge(K key, boolean firstCoefficientPaid) {
         if (seeded.contains(key)) budget.wordOperations(firstCoefficientPaid ? 0 : 1, 1);
         else if (firstCoefficientPaid) budget.operation(PlanningBudget.Operation.INTEGER, 0);
-        else budget.check();
+        else budget.charge(1);
     }
 
     private void overlay() {
@@ -146,7 +146,7 @@ final class CountMaterialRows<K> {
                 column = 0;
             }
         } else if (pendingCoefficient) {
-            budget.check();
+            budget.charge(1);
             var value = RecipeCountModel.coefficient(model.recipes.get(column), key);
             if (value.signum() != 0) missing.add(column, value);
             pendingCoefficient = false;

@@ -177,7 +177,8 @@ public final class GraphFixtureDump {
                     compiled = true;
                     if (build.result().compiler() != null) return true;
                 }
-                while (index < entries.size() && slice.nextCompilation()) {
+                while (index < entries.size() && slice.nextUncharged()) {
+                    budget.compilationCharge(1);
                     var entry = entries.get(index++);
                     String binding = context.of(entry.values());
                     for (var recipe : expand(entry.pattern(), binding, context, budget)) recipes.putIfAbsent(recipe.id(), recipe);

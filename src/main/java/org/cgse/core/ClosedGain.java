@@ -43,7 +43,7 @@ final class ClosedGain<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.check();
+        budget.charge(1);
         if (seeking) {
             if (!candidates.hasNext()) return true;
             key = root = candidates.next();

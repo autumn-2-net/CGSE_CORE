@@ -119,7 +119,7 @@ final class CountEqualitySupport implements AutoCloseable {
 
         boolean step() {
             if (indexed < rows.size()) {
-                budget.check();
+                budget.charge(1);
                 int id = indexed++;
                 var row = rows.get(id);
                 if (eligible(row)) {
@@ -131,7 +131,7 @@ final class CountEqualitySupport implements AutoCloseable {
             }
             if (candidate == rows.size()) return true;
             var row = rows.get(candidate);
-            budget.check();
+            budget.charge(1);
             if (terms == null) {
                 if (equations[candidate] != null || !eligible(row)) {
                     candidate++;
@@ -183,7 +183,7 @@ final class CountEqualitySupport implements AutoCloseable {
         if (expanded) return true;
         if (propagation.active()) throw new IllegalStateException("Expansion during support propagation");
         do {
-            budget.check();
+            budget.charge(1);
             var equation = equations[expanding];
             if (equation != null) {
                 if (equation.previous != null && equation.previous.deferred) equation.previous = null;
@@ -284,7 +284,7 @@ final class CountEqualitySupport implements AutoCloseable {
         }
 
         private void normalize() {
-            budget.check();
+            budget.charge(1);
             int i = equation.ids[k];
             var a = equation.coefficients[k];
             box.low[k] = low[i];
@@ -318,7 +318,7 @@ final class CountEqualitySupport implements AutoCloseable {
         }
 
         private void scale() {
-            budget.check();
+            budget.charge(1);
             var value = width[k] == 0 ? BigInteger.ZERO : equation.coefficients[k].abs().divide(gcd);
             if (value.compareTo(BigInteger.valueOf(MAX_RANGE)) > 0) { finish(null); return; }
             coefficient[k] = value.intValue();
@@ -398,7 +398,7 @@ final class CountEqualitySupport implements AutoCloseable {
             else {
                 // Charge the word actually read. Traverse against the shift
                 // direction so an in-place expansion cannot reuse a new bit.
-                budget.check();
+                budget.charge(1);
                 if (forward) {
                     int i = --pending;
                     long bits = prefix[from + i] << offset;
@@ -450,7 +450,7 @@ final class CountEqualitySupport implements AutoCloseable {
             if (pending == 0 && (allowed[k] & (1 << raw)) != 0) shift(coefficient[k] * value);
             if (pending == 0) budget.operation(PlanningBudget.Operation.SCAN, 1);
             else {
-                budget.check();
+                budget.charge(1);
                 int i = words - whole - pending--;
                 if ((prefix[k * STRIDE + i] & shifted((k + 1) * STRIDE, i)) != 0) {
                     minimum[k] = Math.min(minimum[k], raw);
@@ -470,7 +470,7 @@ final class CountEqualitySupport implements AutoCloseable {
         }
 
         private void endpoint() {
-            budget.check();
+            budget.charge(1);
             result.lower[k] = box.low[k].add(BigInteger.valueOf(minimum[k]));
             result.upper[k] = box.low[k].add(BigInteger.valueOf(maximum[k]));
             if (box.masked) {

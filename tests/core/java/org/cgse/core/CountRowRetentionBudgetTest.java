@@ -97,7 +97,7 @@ public final class CountRowRetentionBudgetTest {
 
     private static void exhaustedAccounts(RecipeCountModel<?> model) {
         var full = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
-        full.reserve(1); full.check();
+        full.reserve(1); full.charge(1);
         var cache = new CountRowTemplates(); remember(cache, model, full);
         check(cache.cacheMetrics().entries() == 1, "Full solver accounts blocked independent template saving");
         check(full.searchWork() == 1 && full.remainingWork() == 0 && full.compilationWork() == 0 &&
@@ -108,7 +108,7 @@ public final class CountRowRetentionBudgetTest {
         remember(cache, model, b);
         check(cache.cacheMetrics().entries() == 0 && cache.cacheMetrics().estimatedBytes() == 0,
                 "Exhausted cache preparation published partial data or leaked");
-        b.check(); check(b.searchWork() == 1 && b.failureDetail().isEmpty(), "Cache cap aborted an order");
+        b.charge(1); check(b.searchWork() == 1 && b.failureDetail().isEmpty(), "Cache cap aborted an order");
         remember(cache, model, budget());
         check(cache.cacheMetrics().entries() == 1, "Refusal poisoned a later request");
     }

@@ -111,7 +111,7 @@ public final class ReceiptArchiveTest {
         for (int i = 1; i <= 18; i++) g.add(make(i));
         var left = a.withAlternatives(g.subList(0, 12));
         var right = a.withAlternatives(g.subList(8, 18));
-        b.check();
+        b.charge(1);
         late[0] = expired;
         int bound = settled ? g.size() : left.alternatives().size() + right.alternatives().size();
         var first = RefillPublication.interrupted(left, right, b);
@@ -152,7 +152,7 @@ public final class ReceiptArchiveTest {
         overlap();
         var plain = share("a", 4, "b", 2).withAlternatives(List.of(make(1)));
         var cut = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
-        cut.check();
+        cut.charge(1);
         var cardinality = plain.withRefillOptimality(new GraphPlan.RefillOptimality(true, false));
         var quantities = plain.withRefillOptimality(new GraphPlan.RefillOptimality(false, true)).withLimitedAlternatives();
         for (boolean reverse : new boolean[]{false, true}) {

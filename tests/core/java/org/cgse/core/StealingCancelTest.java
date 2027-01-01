@@ -41,7 +41,7 @@ public final class StealingCancelTest {
                 };
                 Supplier<Integer> second = () -> {
                     next.incrementAndGet();
-                    active.check();
+                    active.charge(1);
                     return 23;
                 };
                 if (issue.equals("plain")) {
